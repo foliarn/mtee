@@ -37,6 +37,9 @@ All notable changes to MTEE are listed here. The format follows
   already made keep applying; the tag editor still asks.
 
 ### Fixed
+- MTEE no longer keeps one more database connection open for every cover, background job and page
+  it opens: memory stayed high and grew by several MB per action (playing, skipping, opening a
+  page or an artist). At most 16 connections are kept.
 - Reading the plugin lists at startup is silent: no balloon and no Tasks entry. A failed list is
   still shown in the Plugins view.
 - The pages of Settings and of a plugin no longer scroll when the page is dragged with the mouse;

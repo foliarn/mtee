@@ -1,6 +1,6 @@
 """SQLite access, migrations and backups.
 
-The database is opened with one connection per thread. Every migration runs
+The database is opened with one connection per thread, at most 16 kept. Every migration runs
 inside a transaction, after a consistent backup of the existing file, and a
 schema newer than this build is refused instead of being silently recreated.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import threading
+from collections import OrderedDict
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ __all__ = [
 ]
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+_CONNECTION_LIMIT = 16
 _MIGRATION_NAME = re.compile(r"^(\d{3})_([A-Za-z0-9_\-]+)\.sql$")
 _RETIRED_MIGRATIONS = {10: "audio_analysis"}
 # Scripts of the former bundled plugins (steps 111 and 118). Their files are no longer part
@@ -112,8 +114,11 @@ class Database:
     def __init__(self, path: Path | str, *, migrations_dir: Path | None = None) -> None:
         self._path = Path(path)
         self._migrations_dir = migrations_dir or MIGRATIONS_DIR
-        self._local = threading.local()
-        self._connections: list[sqlite3.Connection] = []
+        # Keyed by the operating system thread id, not by a ``threading.local``: a thread made
+        # by Qt (a job, an image request) enters Python through a thread state that is destroyed
+        # when the call returns, and a thread-local is lost with it. One connection per call
+        # was opened and never closed.
+        self._connections: OrderedDict[int, sqlite3.Connection] = OrderedDict()
         self._connections_lock = threading.Lock()
 
     @property
@@ -134,19 +139,36 @@ class Database:
 
     def connection(self) -> sqlite3.Connection:
         """Return the connection of the current thread, creating it if needed."""
-        existing: sqlite3.Connection | None = getattr(self._local, "connection", None)
-        if existing is not None:
-            return existing
+        thread_id = threading.get_native_id()
+        with self._connections_lock:
+            existing = self._connections.get(thread_id)
+            if existing is not None:
+                self._connections.move_to_end(thread_id)
+                return existing
         self._path.parent.mkdir(parents=True, exist_ok=True)
         created = sqlite3.connect(self._path, isolation_level=None, check_same_thread=False)
         created.row_factory = sqlite3.Row
         created.execute("PRAGMA journal_mode = WAL")
         created.execute("PRAGMA foreign_keys = ON")
         created.execute("PRAGMA busy_timeout = 5000")
-        self._local.connection = created
+        created.execute("PRAGMA cache_size = -512")
         with self._connections_lock:
-            self._connections.append(created)
+            self._connections[thread_id] = created
+            self._forget_least_recent()
         return created
+
+    def _forget_least_recent(self) -> None:
+        """Keep at most ``_CONNECTION_LIMIT`` connections; the caller holds the lock.
+
+        A connection is dropped, not closed: a thread that still holds it keeps a working
+        connection, and SQLite closes it when the last reference goes. One in a transaction is
+        never dropped.
+        """
+        for thread_id in list(self._connections):
+            if len(self._connections) <= _CONNECTION_LIMIT:
+                return
+            if not self._connections[thread_id].in_transaction:
+                del self._connections[thread_id]
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -343,11 +365,10 @@ class Database:
     def close(self) -> None:
         """Close every connection opened by this instance."""
         with self._connections_lock:
-            connections = list(self._connections)
+            connections = list(self._connections.values())
             self._connections.clear()
         for connection in connections:
             connection.close()
-        self._local = threading.local()
 
     def _apply(self, migration: Migration) -> None:
         connection = self.connection()
