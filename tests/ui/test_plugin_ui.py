@@ -62,6 +62,20 @@ def _view_row(workspace: WorkspaceModel, plugin_id: str) -> dict[str, Any]:
     return next(row for row in view.property("installed") if row["id"] == plugin_id)
 
 
+def _block_texts(readme: QQuickItem) -> list[str]:
+    """The non-empty texts of the README blocks: each Loader shows one block and its Text items."""
+    texts: list[str] = []
+    for loader in readme.childItems():
+        block = cast(QQuickItem, loader).property("item")
+        if block is None:
+            continue
+        for node in [block, *cast(QQuickItem, block).childItems()]:
+            value = cast(QObject, node).property("text")
+            if isinstance(value, str) and value:
+                texts.append(value)
+    return texts
+
+
 def _start(tmp_path: Path, *, folder: bool = True, enabled: bool = True) -> tuple[_Runtime, Any]:
     """Start the real application, optionally with the probe plugin folder and its switch."""
     plugins = tmp_path / "plugins"
@@ -86,7 +100,8 @@ def test_without_a_plugin_folder_nothing_is_added(qapp, tmp_path: Path) -> None:
         assert cast(Any, workspace).pluginsView.property("installed") == []
         workspace.openSettings()
         _settle(runtime)
-        assert _find(window, "settingsTab_plugins") is not None  # the core tab always exists
+        # Settings has no Plugins tab (plan 138.2).
+        assert _find(window, "settingsTab_plugins") is None
         assert _find(window, "settingsTab_about") is not None
         assert _find(window, "activity-ui_probe.main") is None
         assert _find(window, "pluginSections") is not None  # the empty footer takes no space
@@ -123,12 +138,16 @@ def test_the_detail_tab_of_a_plugin_shows_its_version_and_switch(qapp, tmp_path:
         window = _window(runtime)
         cast(Any, workspace).pluginsView.openDetail(PLUGIN_ID)
         _settle(runtime)
+        # One header for the state (plan 138.5): the version, the status word, the switch.
         byline = cast(QQuickItem, _find(window, "pluginDetailByline"))
-        assert byline.property("text") == "version 1.2.3"
-        switch = cast(QQuickItem, _find(window, "pluginDetailSwitch"))
+        assert "1.2.3" in str(byline.property("text"))
+        status = cast(QQuickItem, _find(window, "pluginStatusWord"))
+        assert status.property("text") == "Disabled"
+        switch = cast(QQuickItem, _find(window, "pluginSwitch"))
         assert switch.isVisible() and switch.property("checked") is False
-        network = cast(QQuickItem, _find(window, "pluginDetailNetwork"))
-        assert network.property("value") == "Yes"
+        facts = cast(QQuickItem, _find(window, "pluginFacts"))
+        assert "Version 1.2.3" in str(facts.property("text"))
+        assert _find(window, "settingsTab_plugin:ui_probe.accounts") is None  # not running
     finally:
         _shutdown(runtime)
 
@@ -580,25 +599,56 @@ def test_the_plugin_column_is_in_the_open_picker_menu(qapp, tmp_path: Path) -> N
         _shutdown(runtime)
 
 
-def test_a_plugin_settings_page_follows_the_plugins_tab_before_about(qapp, tmp_path: Path) -> None:
+def test_a_plugin_settings_page_is_a_tab_after_about_on_the_plugins_page(
+    qapp, tmp_path: Path
+) -> None:
     runtime, _module = _start(tmp_path)
     try:
         workspace = _workspace(runtime)
         window = _window(runtime)
-        workspace.openSettings()
+        # The page of the plugin: About first, then its Settings page as a tab (plan 138.5).
+        cast(Any, workspace).pluginsView.openDetail(PLUGIN_ID)
         _settle(runtime)
-        keys = ["plugin:ui_probe.accounts", "about"]
+        keys = ["about", "plugin:ui_probe.accounts"]
         tabs = [_find(window, f"settingsTab_{key}") for key in keys]
         assert all(tab is not None for tab in tabs)
         xs = [
             cast(QQuickItem, tab).mapToScene(cast(QQuickItem, tab).position()).x() for tab in tabs
         ]
         assert xs == sorted(xs)
-        workspace.setSettingsPage("plugin:ui_probe.accounts")
+        assert _find(window, "settingsTab_plugins") is None
+        _click(window, cast(QQuickItem, _find(window, "settingsTab_plugin:ui_probe.accounts")))
         _settle(runtime)
         assert "hello from the backend" in _texts(window)
         # The running plugin shows as Running in the Plugins view.
         assert _view_row(workspace, PLUGIN_ID)["statusText"] == "Running"
+    finally:
+        _shutdown(runtime)
+
+
+def test_the_readme_of_a_plugin_is_drawn_as_blocks_on_its_about_tab(qapp, tmp_path: Path) -> None:
+    plugins = tmp_path / "plugins"
+    package = write_ui_plugin(plugins)
+    (package / "README.md").write_text(
+        "## Usage\n\nSee [the site](https://example.org) for more.\n\n"
+        "- first item\n- second item\n",
+        encoding="utf-8",
+    )
+    runtime = start_app(tmp_path / "data", (plugins,), (PLUGIN_ID,))
+    try:
+        workspace = _workspace(runtime)
+        window = _window(runtime)
+        cast(Any, workspace).pluginsView.openDetail(PLUGIN_ID)
+        _settle(runtime)
+        blocks = cast(Any, workspace).pluginsView.detail(PLUGIN_ID)["readmeBlocks"]
+        assert [block["kind"] for block in blocks] == ["heading", "paragraph", "bullet", "bullet"]
+        readme = cast(QQuickItem, _find(window, "pluginReadme"))
+        texts = _block_texts(readme)
+        # Each block is a Loader that shows its component: heading, paragraph with a link, bullets.
+        assert "Usage" in texts
+        assert 'See <a href="https://example.org">the site</a> for more.' in texts
+        assert "first item" in texts and "second item" in texts
+        assert not any("#" in text or "**" in text for text in texts)
     finally:
         _shutdown(runtime)
 

@@ -76,7 +76,7 @@ def _contributions_are_drawn(window: QQuickWindow, workspace: Any) -> bool:
     ui = plugin_ui_of(workspace)
     return bool(
         find_item(window, ACTIVITY) is not None
-        and ui.property("settingsPages")
+        and ui.settingsPagesFor(SAMPLE_ID)
         and ui.property("columnOptions")
         and ui.is_plugin_kind(SAMPLE_KIND)
     )
@@ -143,7 +143,7 @@ def test_the_switch_adds_and_removes_the_contributions_after_a_restart(
         workspace = workspace_of(runtime)
         ui = plugin_ui_of(workspace)
         assert ui.property("active") is False
-        assert ui.property("activities") == [] and ui.property("settingsPages") == []
+        assert ui.property("activities") == [] and ui.settingsPagesFor(SAMPLE_ID) == []
         assert ui.property("columnOptions") == [] and not ui.is_plugin_kind(SAMPLE_KIND)
         assert find_item(window, ACTIVITY) is None
         assert find_item(window, f"settingsTab_{SAMPLE_PAGE}") is None
@@ -208,15 +208,18 @@ def test_an_enabled_sample_draws_its_section_tab_column_actions_and_page(
         _shutdown(runtime)
 
 
-def test_the_sample_settings_page_uses_the_shared_rows_and_saves_its_values(
+def test_the_sample_settings_page_is_a_tab_after_about_and_saves_its_values(
     qapp, tmp_path: Path
 ) -> None:
     runtime = start_app(tmp_path / "data", (FOLDER,), (SAMPLE_ID,))
     try:
-        workspace = workspace_of(runtime)
         window = window_of(runtime)
-        workspace.openSettings()
-        workspace.setSettingsPage(SAMPLE_PAGE)
+        # The plugin's page: About first, then its Settings page as a tab (plan 138.5).
+        _view(runtime).openDetail(SAMPLE_ID)
+        settle(runtime)
+        assert find_item(window, "settingsTab_about") is not None
+        assert find_item(window, f"settingsTab_{SAMPLE_PAGE}") is not None
+        click(window, need_item(window, f"settingsTab_{SAMPLE_PAGE}"))
         settle(runtime)
         texts = visible_texts(window)
         for expected in (

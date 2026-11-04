@@ -26,6 +26,7 @@ from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from mtee import __version__
 from mtee.domain.job_summaries import fixed
 from mtee.models.plugin_list import plugin_list_rows
+from mtee.models.readme_blocks import readme_blocks
 from mtee.persistence.settings_repository import SettingsRepository
 from mtee.plugins import installer, marketplace
 from mtee.plugins.api import SUPPORTED_API_VERSIONS
@@ -180,8 +181,7 @@ class PluginsViewModel(QObject):
         """The one list of the view: installed and Marketplace plugins, each once (plan 132.6)."""
         installed = [dict(row) for row in self._installed_rows if self._matches(row)]
         market = [dict(row) for row in self._market_rows if self._matches(row)]
-        listed = {entry.id for _, entry in self._offers()}
-        return plugin_list_rows(installed, market, listed)
+        return plugin_list_rows(installed, market)
 
     @Property(str, notify=changed)
     def marketplaceState(self) -> str:
@@ -421,12 +421,8 @@ class PluginsViewModel(QObject):
             if reads and len(failed) == len(reads):
                 raise MarketplaceError(failed[0].error)
 
-        self._jobs.submit(
-            task,
-            label="Reading the plugin list",
-            visible=True,
-            summary=fixed("Plugin list read"),
-        )
+        # Hidden: no Tasks entry and no notification. A failed list is shown by marketplaceError.
+        self._jobs.submit(task, label="Reading the plugin list", visible=False)
 
     @Slot()
     def marketplaceRequested(self) -> None:
@@ -749,6 +745,8 @@ class PluginsViewModel(QObject):
             "homepage": homepage,
             "installedFrom": installed_from,
             "readme": readme,
+            # The README as blocks for the About tab; "readme" stays the Markdown source.
+            "readmeBlocks": readme_blocks(readme, title),
         }
 
     def _marketplace_rows(

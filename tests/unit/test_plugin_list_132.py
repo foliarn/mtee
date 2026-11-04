@@ -17,31 +17,44 @@ def test_a_plugin_installed_and_listed_appears_once_as_the_installed_row() -> No
     rows = plugin_list_rows(
         [_installed("hello", "Hello", "running")],
         [_market("hello", "Hello"), _market("hello", "Hello", "other")],
-        {"hello"},
     )
     assert len(rows) == 1
     assert rows[0]["installed"] is True and rows[0]["key"] == "hello"
     assert rows[0]["tag"] == "Running" and rows[0]["tagTone"] == "primary"
 
 
-def test_the_order_is_listed_installed_then_other_installed_then_not_installed() -> None:
+def test_the_order_is_running_then_other_installed_then_only_listed() -> None:
     rows = plugin_list_rows(
         [
             _installed("zeta_other", "Zeta other"),
-            _installed("beta", "Beta"),
+            _installed("beta", "Beta", "running"),
             _installed("gamma", "Gamma"),
+            _installed("eta", "Eta", "running"),
         ],
         [_market("delta", "Delta"), _market("beta", "Beta"), _market("alpha", "Alpha")],
-        {"beta", "delta", "alpha"},
     )
-    assert [row["pluginId"] for row in rows] == ["beta", "gamma", "zeta_other", "alpha", "delta"]
+    assert [row["pluginId"] for row in rows] == [
+        "beta",
+        "eta",
+        "gamma",
+        "zeta_other",
+        "alpha",
+        "delta",
+    ]
+
+
+def test_a_running_plugin_comes_before_a_disabled_one_which_comes_before_a_listed_one() -> None:
+    rows = plugin_list_rows(
+        [_installed("off", "Off"), _installed("ran", "Ran", "running")],
+        [_market("new", "New")],
+    )
+    assert [row["pluginId"] for row in rows] == ["ran", "off", "new"]
 
 
 def test_the_groups_are_sorted_by_name_without_case() -> None:
     rows = plugin_list_rows(
         [_installed("b", "bravo"), _installed("a", "Alpha")],
         [],
-        {"a", "b"},
     )
     assert [row["title"] for row in rows] == ["Alpha", "bravo"]
 
@@ -55,7 +68,6 @@ def test_a_tag_is_shown_only_for_an_installed_plugin() -> None:
             _installed("restart", "Restart", "restart"),
         ],
         [_market("new", "New")],
-        set(),
     )
     tags = {row["pluginId"]: (row["tag"], row["tagTone"], row["warning"]) for row in rows}
     assert tags["ran"] == ("Running", "primary", False)
@@ -69,12 +81,11 @@ def test_a_plugin_listed_by_two_marketplaces_is_one_row_with_the_first_offer() -
     rows = plugin_list_rows(
         [],
         [_market("dup", "Dup", "first"), _market("dup", "Dup", "second")],
-        {"dup"},
     )
     assert len(rows) == 1
     assert rows[0]["key"] == "dup@first" and rows[0]["installed"] is False
 
 
 def test_the_letter_is_the_first_letter_of_the_title_in_capitals() -> None:
-    rows = plugin_list_rows([], [{"id": "x", "title": " weather", "key": "x@a"}], set())
+    rows = plugin_list_rows([], [{"id": "x", "title": " weather", "key": "x@a"}])
     assert rows[0]["letter"] == "W"

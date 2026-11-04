@@ -86,6 +86,7 @@ ListView {
             "renaming": data.renaming === true,
             "accent": accentIds.indexOf(rowId) >= 0,
             "muted": false,
+            "secondary": false,
             "trailing": "",
             "trailingTone": "muted",
             "covers": [],
@@ -174,6 +175,7 @@ ListView {
         renaming: nav.renaming
         accent: nav.accent
         muted: nav.muted
+        secondary: nav.secondary
         trailingText: nav.trailing
         trailingTone: nav.trailingTone
         covers: nav.covers || []

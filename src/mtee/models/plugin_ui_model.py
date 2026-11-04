@@ -581,13 +581,17 @@ class PluginUiModel(QObject):
 
     # ------------------------------------------------------------------ settings pages
 
-    @Property(list, notify=changed)
-    def settingsPages(self) -> list[dict[str, str]]:
-        """The extra pages of Settings: ``key`` and ``label``."""
-        return [{"key": key, "label": owned.item.label} for key, owned in self._pages.items()]
+    @Slot(str, result=list)
+    def settingsPagesFor(self, plugin_id: str) -> list[dict[str, str]]:
+        """The Settings pages of one running plugin, ``key`` and ``label``, in declaration order.
 
-    def has_settings_page(self, key: str) -> bool:
-        return key in self._pages
+        They are the tabs of the plugin's page (plan 138). A plugin that is not running has none.
+        """
+        return [
+            {"key": key, "label": owned.item.label}
+            for key, owned in self._pages.items()
+            if owned.plugin_id == plugin_id
+        ]
 
     @Slot(str, result=str)
     def settingsPageQml(self, key: str) -> str:

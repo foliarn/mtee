@@ -13,6 +13,8 @@ Item {
     property string subtitle: ""
     property string tag: ""
     property string tagTone: "neutral"
+    // Draws the tag as a plain coloured word instead of a chip (the Plugins list).
+    property bool plainTag: false
     property int depth: 0
     property bool expandable: false
     property bool expanded: false
@@ -23,6 +25,8 @@ Item {
     // Title colour: accent for the open folder or the playing song, muted for a loading row.
     property bool accent: false
     property bool muted: false
+    // A secondary row (a song in the Explorer tree): its title is drawn in the secondary text colour.
+    property bool secondary: false
     // A warning row (a plugin that failed): its title is drawn in the warning colour.
     property bool warning: false
     // A short status at the right edge (for example "Unavailable"); tone "danger" or "muted".
@@ -189,7 +193,7 @@ Item {
                 width: parent.width
                 text: item.title
                 elide: Text.ElideRight
-                color: item.warning ? Theme.warning : item.muted ? Theme.textMuted : item.accent ? Theme.primary : Theme.textPrimary
+                color: item.warning ? Theme.warning : item.muted ? Theme.textMuted : item.accent ? Theme.primary : item.secondary ? Theme.textSecondary : Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeSecondary
             }
@@ -198,13 +202,24 @@ Item {
                 width: parent.width
                 spacing: 6
                 TagChip {
-                    visible: item.tag.length > 0
+                    visible: item.tag.length > 0 && !item.plainTag
                     text: item.tag
                     tone: item.tagTone
                 }
                 Text {
+                    id: plainTagText
+                    visible: item.tag.length > 0 && item.plainTag
+                    text: item.tag
+                    color: item.tagTone === "primary" ? Theme.primary
+                        : item.tagTone === "warning" ? Theme.warning : Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeCaption
+                    font.weight: Font.DemiBold
+                }
+                Text {
                     visible: item.subtitle.length > 0
-                    width: Math.max(0, parent.width - (item.tag.length > 0 ? 60 : 0))
+                    width: Math.max(0, parent.width - (item.tag.length > 0
+                        ? (item.plainTag ? plainTagText.implicitWidth + parent.spacing : 60) : 0))
                     text: item.subtitle
                     elide: Text.ElideRight
                     color: Theme.textMuted

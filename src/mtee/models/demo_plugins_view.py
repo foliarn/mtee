@@ -172,8 +172,7 @@ class DemoPluginsView(QObject):
             for row in _MARKETPLACE
             if self._matches(row)
         ]
-        listed = {str(row["id"]) for row in _MARKETPLACE}
-        return plugin_list_rows(installed, market, listed)
+        return plugin_list_rows(installed, market)
 
     @Property(list, notify=changed)
     def marketplace(self) -> list[dict[str, Any]]:

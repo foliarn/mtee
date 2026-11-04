@@ -1,10 +1,10 @@
-"""The one plugin list of the Plugins view (plan 132.6).
+"""The one plugin list of the Plugins view (plan 132.6, order of plan 138 feedback).
 
-The installed plugins and the Marketplace plugins are one list, each plugin once. A plugin that is
-installed and listed by a marketplace comes first, then the installed plugins that no marketplace
-lists, then the plugins that are only listed. Each group is sorted by title. A plugin listed by
-two marketplaces is one row: the first offer in the order of the list (an installed plugin has
-its installed row, which is never a Marketplace row).
+The installed plugins and the Marketplace plugins are one list, each plugin once. A running plugin
+comes first, then the other installed plugins (failed, disabled, restart needed...), then the
+plugins that only a marketplace lists. Each group is sorted by title. A plugin listed by two
+marketplaces is one row: the first offer in the order of the list (an installed plugin has its
+installed row, which is never a Marketplace row).
 
 A row is ``{key, pluginId, title, letter, installed, tag, tagTone, warning}``. ``key`` is the
 plugin id for an installed plugin, and ``id@address`` for a Marketplace one, as ``openDetail``
@@ -13,12 +13,12 @@ expects. A tag is shown only for an installed plugin: Running, Failed (warning) 
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Set
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 __all__ = ["plugin_list_rows"]
 
-_GROUP_INSTALLED_LISTED = 0
+_GROUP_RUNNING = 0
 _GROUP_INSTALLED_OTHER = 1
 _GROUP_NOT_INSTALLED = 2
 
@@ -26,12 +26,10 @@ _GROUP_NOT_INSTALLED = 2
 def plugin_list_rows(
     installed: Iterable[Mapping[str, Any]],
     marketplace: Iterable[Mapping[str, Any]],
-    listed_ids: Set[str],
 ) -> list[dict[str, Any]]:
     """The rows of the one list.
 
     ``installed`` and ``marketplace`` are the rows of the view, already filtered by the search.
-    ``listed_ids`` holds the id of every plugin that an enabled marketplace lists.
     """
     rows: list[dict[str, Any]] = []
     installed_ids: set[str] = set()
@@ -39,7 +37,7 @@ def plugin_list_rows(
         plugin_id = str(row["id"])
         installed_ids.add(plugin_id)
         status = str(row.get("status", ""))
-        group = _GROUP_INSTALLED_LISTED if plugin_id in listed_ids else _GROUP_INSTALLED_OTHER
+        group = _GROUP_RUNNING if status == "running" else _GROUP_INSTALLED_OTHER
         rows.append(
             _row(
                 key=plugin_id,

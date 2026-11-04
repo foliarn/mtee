@@ -142,6 +142,7 @@ Item {
                     title: modelData.title
                     tag: modelData.tag
                     tagTone: modelData.tagTone
+                    plainTag: true
                     warning: modelData.warning
                     selected: modelData.key === pane.activeId
                     onClicked: if (pane.view) pane.view.openDetail(modelData.key)
@@ -238,12 +239,13 @@ Item {
             width: parent.width - 32
             spacing: 6
 
-            Row {
+            // A Flow: the links wrap to a second line when the pane is narrow, so none is clipped.
+            Flow {
+                width: parent.width
                 spacing: 8
 
                 Text {
                     objectName: "pluginsLastChecked"
-                    anchors.verticalCenter: parent.verticalCenter
                     text: pane.view ? pane.view.lastCheckedText : ""
                     visible: text.length > 0
                     color: Theme.textMuted
@@ -254,7 +256,6 @@ Item {
                 Text {
                     id: checkAgain
                     objectName: "pluginsCheckAgain"
-                    anchors.verticalCenter: parent.verticalCenter
                     text: "Check again"
                     color: checkMouse.containsMouse ? Theme.primary : Theme.textSecondary
                     font.family: Theme.fontFamily
@@ -266,6 +267,22 @@ Item {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: if (pane.view) pane.view.checkMarketplace()
+                    }
+                }
+
+                Text {
+                    objectName: "pluginsOpenMarketplaces"
+                    text: "Marketplaces…"
+                    color: marketsMouse.containsMouse ? Theme.primary : Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+
+                    MouseArea {
+                        id: marketsMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: pane.workspace.openMarketplaces()
                     }
                 }
             }

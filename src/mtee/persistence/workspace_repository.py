@@ -29,7 +29,9 @@ _RIGHT_TOOL_WINDOWS = {"info", "queue", "history"}
 # The tabs the session brings back. A tab of a plugin, of Convert or of the artist manager depends
 # on something that may not run next time, and an artist page is rebuilt from the index (tested:
 # artist tabs are not restored), so those are not saved.
-RESTORED_TAB_KINDS = frozenset({"folder", "playlist", "settings", "profile", "tasks"})
+RESTORED_TAB_KINDS = frozenset(
+    {"folder", "playlist", "settings", "profile", "tasks", "marketplaces"}
+)
 V1_BACKUP_NAME = "workspace.v1.json"
 
 COLUMN_OPTIONS = (

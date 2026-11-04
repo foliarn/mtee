@@ -74,6 +74,7 @@ Item {
         return {
             "expandable": folder && data.hasChildren === true,
             "muted": loading,
+            "secondary": !folder && !loading,
             "accent": !loading && (pane.workspace.activeFolder === identity
                 || pane.workspace.playingId === identity),
             "trailing": status.text,

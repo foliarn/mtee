@@ -485,8 +485,8 @@ names a core QML type in it. Icons are icon names of the core (`music`, `repeat`
   dictionary with `id`, `trackId`, `title`, `artist`, `album`, `available`, `data` (a plugin row
   only), `tabKind` and `tabRef` (the list the row is shown in: `"playlist"` and the playlist
   identifier, or the plugin's tab kind and its ref). Columns receive the same row.
-- `SettingsPage(page_id, label, content, backend=None)`: an extra in-page tab of Settings,
-  after Plugins and before About. `content` is a QML file.
+- `SettingsPage(page_id, label, content, backend=None)`: a tab of the plugin's own page, after
+  About, shown while the plugin runs (plan 138). It is not in Settings. `content` is a QML file.
 - `StartupTask(task_id, run)`: submitted as a hidden job once the plugin is registered. `run`
   is a job task.
 - `WaitingItems(section_id, title, model, run, dismiss)`: a group of the notifications bell
@@ -660,14 +660,18 @@ after loading, so every binding must work while a property is still unset:
   to name a window. `groupIndex` is the position of the window in reading order at the time it was
   set: it changes when a window before it is closed, so do not keep it;
 - a **dialog file** receives `workspace`, `backend`, `ref` and `dialog` (see `PluginDialog`);
-- a **Settings page file** receives `workspace` and `backend`. Its root fills the width of the
-  page.
+- a **Settings page file** receives `workspace` and `backend`. It is a tab of the plugin's page;
+  its root fills the width of the page. A page file that does not load shows "This page could not
+  be loaded." on its tab.
 
 Components of `Mtee` for a Settings page, all taking the width of their parent:
 
 | Component | Properties and signals |
 | --- | --- |
+| `SettingsLayout` | The layout of Settings and of a plugin's page (plan 138): `title` (a heading, empty hides it), `pages` (`[{key, label, enabled}]`, the tabs), `currentKey`, `pageChosen(key)`, `headerContent` (content above the tabs), `columnWidth` (720 px at most). Children are the page, a column of groups and rows; a page shows itself while its own visibility matches `currentKey`. |
 | `Group` | `title`: a heading with a rule. |
+| `ChoiceRow` | `label`, `description`, `options` (`[{value, label}]`), `current`, `chosen(value)`: a choice of buttons on the right, the current one primary. |
+| `ValueRow` | `label`, `value`: a read-only value on the right of its label, such as a version. |
 | `ToggleRow` | `label`, `description`, `checked`, `toggled(bool)`. |
 | `ActionRow` | `label`, `description`, `detail`, `actionText`, `actionKind` (`ghost`, `primary`, ...), `code` (a `CodeBadge` left of the button), `enabledAction`, `danger`, `action()`. |
 | `StepperRow` | `label`, `description`, `value`, `from`, `to`, `step`, `chosen(int)`. |
@@ -911,14 +915,23 @@ The Plugins view is the tool window at the foot of the left bar, with the plugin
   applies after a restart, and the footer of the view offers **Restart now**. **Uninstall** sends
   the plugin folder to the Recycle Bin without a prompt; the plugin's data stays in
   `<data-dir>/plugin-data/<id>/`.
-- **Marketplace** lists the plugins of the plugin list in the same list. It is read when the view
-  shows it, and again on **Check again**. Install and Update download the package, check its
+- **Marketplace** lists the plugins of the plugin list in the same list. Running plugins come first,
+  then the other installed plugins, then the plugins only a list offers; each group by name. It is
+  read when the view shows it, and again on **Check again**; the read is silent (no balloon, no
+  Tasks entry), and a list that fails is shown in the view. Install and Update download the package, check its
   SHA-256 against the list, and then show the same warning as a local file.
 - **Install from file** takes a `.mteeplugin` file. The warning names the plugin, its author,
   version and size, and says that a plugin runs with full access to the computer. Install only
   plugins you trust.
 - **Open plugins folder** opens `<data-dir>/plugins/` in Explorer.
+- **Marketplaces…** (in the footer, next to **Check again**) opens the Marketplaces tab (tab kind
+  `marketplaces`, plan 138.3). There the plugin lists are added, switched off and removed; the
+  official list can only be switched off. Before plan 138 these lists were in Settings > Plugins.
 
-A plugin's own Settings page (for example Accounts) stays in Settings. Each plugin's detail page
-opens in an editor tab (tab kind `plugin`). Installs, downloads and uninstalls run as jobs: they show in the header
+A plugin's own Settings page (for example Accounts) is a tab of its detail page, after About, while
+the plugin runs (plan 138.4 to 138.5). The detail page has one header with the state (name, author,
+version, one status word, the switch, the one action), then About: the description, the README
+(MTEE renders headings, paragraphs, lists, links, inline code and code blocks; images and HTML are
+left out; only http and https links open), the facts and Uninstall. Each plugin's
+detail page opens in an editor tab (tab kind `plugin`). Installs, downloads and uninstalls run as jobs: they show in the header
 progress strip and in the Tasks window, with progress and Cancel.
