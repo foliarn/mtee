@@ -95,7 +95,7 @@ def _revision_column(path: Path) -> bool:
 def test_migration_029_on_an_empty_database_gives_new_playlists_revision_one(
     database: Database,
 ) -> None:
-    assert database.schema_version() == 31
+    assert database.schema_version() == 32
     repository = PlaylistsRepository(database)
     identity = repository.create("Fresh")
     assert repository.playlist(identity)["revision"] == 1
@@ -121,8 +121,8 @@ def test_migration_029_on_a_populated_copy_starts_every_playlist_at_revision_one
 
     upgraded = Database(tmp_path / "before.sqlite3")
     try:
-        assert [migration.version for migration in upgraded.migrate()] == [29, 30, 31]
-        assert upgraded.schema_version() == 31
+        assert [migration.version for migration in upgraded.migrate()] == [29, 30, 31, 32]
+        assert upgraded.schema_version() == 32
         rows = upgraded.connection().execute(
             "SELECT playlist_id, version, revision FROM playlists ORDER BY playlist_id"
         )
@@ -508,7 +508,7 @@ def test_migration_031_on_an_empty_database_starts_an_empty_change_log(
     database: Database,
 ) -> None:
     analysis = AnalysisRepository(database)
-    assert database.schema_version() == 31
+    assert database.schema_version() == 32
     assert analysis.latest_change() == 0
     assert analysis.changes_after(0, 10) == []
 
@@ -523,7 +523,7 @@ def test_migration_031_logs_what_is_already_stored_and_is_backed_up(tmp_path: Pa
 
     upgraded = Database(tmp_path / "before-031.sqlite3")
     try:
-        assert [migration.version for migration in upgraded.migrate()] == [31]
+        assert [migration.version for migration in upgraded.migrate()] == [31, 32]
         analysis = AnalysisRepository(upgraded)
         logged = analysis.changes_after(0, 10)
         assert [(track, credit) for _seq, track, credit in logged] == [

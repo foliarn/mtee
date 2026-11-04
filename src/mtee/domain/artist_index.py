@@ -48,8 +48,16 @@ MODE_ONE_ARTIST = "one_artist"
 MODE_SPLIT = "split"
 OVERRIDE_MODES: tuple[str, ...] = (MODE_ONE_ARTIST, MODE_SPLIT)
 
-# The orders of the Artists list (plan 132.5): A-Z, Z-A, most tracks, fewest tracks.
-ARTIST_SORT_KEYS: tuple[str, ...] = ("name", "nameDesc", "mostTracks", "fewestTracks")
+# The orders of the Artists list: A-Z, Z-A (plan 132.5), most and fewest tracks, and (plan 139)
+# most and fewest counted plays. Ties are always sorted A-Z.
+ARTIST_SORT_KEYS: tuple[str, ...] = (
+    "name",
+    "nameDesc",
+    "mostTracks",
+    "fewestTracks",
+    "mostPlayed",
+    "fewestPlayed",
+)
 DEFAULT_ARTIST_SORT = "name"
 
 # A strong separator takes the spaces around it. ``feat`` and ``ft`` are whole words only:

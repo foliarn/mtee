@@ -14,9 +14,14 @@ import pytest
 from mtee.domain.artist_index import CreditRules
 from mtee.domain.jobs import JobId
 from mtee.domain.play_log import PlayedTrack, PlayEvent
-from mtee.models.statistics_model import TOP_LIMIT, StatisticsModel, read_statistics
+from mtee.models.statistics_model import (
+    TOP_LIMIT,
+    StatisticsModel,
+    artist_play_counts,
+    read_statistics,
+)
 from mtee.persistence.database import Database
-from mtee.persistence.play_log_repository import PlayLogRepository
+from mtee.persistence.play_log_repository import ALL_TIME, PlayLogRepository
 from mtee.services.jobs import JobContext, JobService, JobTask
 
 NOW = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
@@ -105,7 +110,7 @@ def test_week_and_all_time_snapshots_count_only_their_period(play_log) -> None:
 def test_top_artists_without_rules_keep_each_text_whole(play_log) -> None:
     # Without any solo name nothing is cut at "&": each play names its artist text as it is.
     ranking = read_statistics(play_log, "all", NOW).top_artists
-    assert [(row["artist"], row["countedPlays"]) for row in ranking] == [
+    assert [(row["name"], row["countedPlays"]) for row in ranking] == [
         ("Artist a", 1),
         ("Artist c", 1),
     ]
@@ -148,7 +153,7 @@ def _artist_event(
 
 
 def _ranking(rows: list[dict]) -> list[tuple[str, int, int]]:
-    return [(row["artist"], row["countedPlays"], row["listeningMs"]) for row in rows]
+    return [(row["name"], row["countedPlays"], row["listeningMs"]) for row in rows]
 
 
 def test_top_artists_split_with_the_index_rules(artist_log) -> None:
@@ -182,9 +187,23 @@ def test_top_artists_honour_the_user_choices(artist_log) -> None:
     ]
 
 
+def test_artist_play_counts_split_each_text_once_per_artist(artist_log) -> None:
+    rules = CreditRules(solo=frozenset({"chase"}))
+    counts = artist_play_counts(artist_log.artist_texts(ALL_TIME), rules)
+    # Status: its own play and both halves of "Chase & Status" (A, B and E count);
+    # Chase: A and B; "Camo & Krooked" is not cut (neither half is solo): C only (D is not
+    # counted); Ghost and the empty artist text are not counted.
+    assert counts == {"status": 3, "chase": 2, "solo artist": 1, "camo & krooked": 1}
+
+
+def test_artist_play_counts_without_rules_keep_each_text_whole(artist_log) -> None:
+    counts = artist_play_counts(artist_log.artist_texts(ALL_TIME), CreditRules())
+    assert counts == {"chase & status": 2, "camo & krooked": 1, "status": 1, "solo artist": 1}
+
+
 def test_top_artists_are_limited_and_skip_plays_without_a_count(artist_log) -> None:
     ranking = read_statistics(artist_log, "all", NOW, CreditRules()).top_artists
-    names = [row["artist"] for row in ranking]
+    names = [row["name"] for row in ranking]
     assert "Ghost" not in names
     assert "" not in names
     assert len(names) <= TOP_LIMIT
@@ -210,7 +229,7 @@ def test_model_reads_the_selected_period_through_the_job_service(qapp, play_log)
     assert model.periodLabel == "All time"
     assert model.sessions == 3
     assert model.topTracks
-    assert [row["artist"] for row in cast(list[dict[str, Any]], model.topArtists)] == [
+    assert [row["name"] for row in cast(list[dict[str, Any]], model.topArtists)] == [
         "Artist a",
         "Artist c",
     ]
@@ -222,7 +241,7 @@ def test_model_ranks_artists_with_the_rules_of_its_index(qapp, artist_log) -> No
     model.setPeriod("all")
     model.refresh()
     top = cast(list[dict[str, Any]], model.topArtists)
-    assert top[0]["artist"] == "Status"
+    assert top[0]["name"] == "Status"
     assert top[0]["countedPlays"] == 3
 
 

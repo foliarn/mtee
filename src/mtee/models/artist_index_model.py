@@ -30,6 +30,7 @@ from mtee.domain.job_summaries import fixed
 from mtee.models.track_list_model import TrackListModel
 from mtee.persistence.library_repository import LibraryRepository
 from mtee.services.artist_index_service import ArtistIndexService
+from mtee.services.artist_profile_service import ArtistProfileService
 from mtee.services.jobs import JobContext, JobService
 
 __all__ = ["ArtistListModel", "ArtistPageModel"]
@@ -39,30 +40,72 @@ _ROOT_INDEX = QModelIndex()
 
 
 class ArtistListModel(QAbstractListModel):
-    """The artists of the library, filtered by a search text, one row per artist.
+    """The artists of the library, filtered by a search text and by likes, one row per artist.
 
-    A row is ``{"key", "name", "trackCount"}``. ``key`` is the stable identity used to open
-    the artist page. The order is one of ``ARTIST_SORT_KEYS`` (plan 132.5); the owner saves the
-    choice when ``sortChanged`` is emitted.
+    A row is ``{"key", "name", "trackCount", "liked", "plays", "imageUrl", "covers"}``. ``key``
+    is the stable identity used to open the artist page. ``plays`` is the all-time counted plays
+    and ``covers`` the first track covers, both pushed by the owner with ``set_play_counts`` and
+    ``set_covers``; ``liked`` and ``imageUrl`` come from the artist profiles. The order is one of
+    ``ARTIST_SORT_KEYS``; the owner saves the choice when ``sortChanged`` is emitted.
     """
 
     countChanged = Signal()
     filterChanged = Signal()
     sortChanged = Signal()
+    likedOnlyChanged = Signal()
 
     def __init__(
         self,
         service: ArtistIndexService,
         parent: QObject | None = None,
         sort_mode: str = DEFAULT_ARTIST_SORT,
+        *,
+        profiles: ArtistProfileService | None = None,
     ) -> None:
         super().__init__(parent)
         self._service = service
+        self._profiles = profiles
         self._filter = ""
+        self._liked_only = False
         self._sort = sort_mode if sort_mode in ARTIST_SORT_KEYS else DEFAULT_ARTIST_SORT
         self._rows: list[dict[str, Any]] = []
+        self._play_counts: dict[str, int] = {}
+        self._covers: dict[str, list[str]] = {}
+        self._liked: set[str] = set()
+        self._images: dict[str, str] = {}
+        if profiles is not None:
+            profiles.profilesChanged.connect(self._on_profiles_changed)
+        self._load_profiles()
         service.indexChanged.connect(self._reload)
         self._reload()
+
+    def set_play_counts(self, counts: dict[str, int]) -> None:
+        """Take the all-time counted plays of each artist key (see ``artist_play_counts``)."""
+        self._play_counts = dict(counts)
+        self._reload()
+
+    def set_covers(self, covers: dict[str, list[str]]) -> None:
+        """Take the track covers of each artist key (at most four URLs each)."""
+        self._covers = {key: list(urls) for key, urls in covers.items()}
+        self._reload()
+
+    def _on_profiles_changed(self) -> None:
+        self._load_profiles()
+        self._reload()
+
+    def _load_profiles(self) -> None:
+        """Read the liked artists and the image URLs of the profiles (not per row)."""
+        self._liked = set()
+        self._images = {}
+        if self._profiles is None:
+            return
+        for key, profile in self._profiles.profiles().items():
+            if profile.liked:
+                self._liked.add(key)
+            if profile.image_file:
+                url = self._profiles.image_url(key)
+                if url:
+                    self._images[key] = url
 
     def roleNames(self) -> dict[int, QByteArray]:
         return {_DATA_ROLE: QByteArray(b"modelData")}
@@ -117,6 +160,25 @@ class ArtistListModel(QAbstractListModel):
         self.sortChanged.emit()
         self._reload()
 
+    @Property(bool, notify=likedOnlyChanged)
+    def likedOnly(self) -> bool:
+        """Whether the list shows the liked artists only; the count follows, as for the search."""
+        return self._liked_only
+
+    @Slot(bool)
+    def setLikedOnly(self, liked_only: bool) -> None:
+        if bool(liked_only) == self._liked_only:
+            return
+        self._liked_only = bool(liked_only)
+        self.likedOnlyChanged.emit()
+        self._reload()
+
+    @Slot(str)
+    def toggleLike(self, key: str) -> None:
+        """Like or unlike an artist; the profile service announces the change to this list."""
+        if self._profiles is not None:
+            self._profiles.toggle_liked(str(key))
+
     @Slot(str, result=int)
     def rowForKey(self, key: str) -> int:
         for row, item in enumerate(self._rows):
@@ -126,11 +188,24 @@ class ArtistListModel(QAbstractListModel):
 
     def _reload(self) -> None:
         needle = self._filter.casefold()
-        rows = [
-            {"key": artist.key, "name": artist.name, "trackCount": artist.track_count}
-            for artist in self._service.artists()
-            if not needle or needle in artist.name.casefold()
-        ]
+        rows: list[dict[str, Any]] = []
+        for artist in self._service.artists():
+            if needle and needle not in artist.name.casefold():
+                continue
+            liked = artist.key in self._liked
+            if self._liked_only and not liked:
+                continue
+            rows.append(
+                {
+                    "key": artist.key,
+                    "name": artist.name,
+                    "trackCount": artist.track_count,
+                    "liked": liked,
+                    "plays": self._play_counts.get(artist.key, 0),
+                    "imageUrl": self._images.get(artist.key, ""),
+                    "covers": list(self._covers.get(artist.key, [])),
+                }
+            )
         rows = _sorted_rows(rows, self._sort)
         self.beginResetModel()
         self._rows = rows
@@ -139,7 +214,10 @@ class ArtistListModel(QAbstractListModel):
 
 
 def _sorted_rows(rows: list[dict[str, Any]], mode: str) -> list[dict[str, Any]]:
-    """The rows in the order of ``mode``; names are compared without case, ties by key."""
+    """The rows in the order of ``mode``; names are compared without case, ties by key.
+
+    The count sorts (tracks, plays) keep the A-Z order of equal counts.
+    """
     by_name = sorted(rows, key=lambda row: (str(row["name"]).casefold(), str(row["key"])))
     if mode == "nameDesc":
         return list(reversed(by_name))
@@ -147,15 +225,15 @@ def _sorted_rows(rows: list[dict[str, Any]], mode: str) -> list[dict[str, Any]]:
         return sorted(by_name, key=lambda row: -int(row["trackCount"]))
     if mode == "fewestTracks":
         return sorted(by_name, key=lambda row: int(row["trackCount"]))
+    if mode == "mostPlayed":
+        return sorted(by_name, key=lambda row: -int(row["plays"]))
+    if mode == "fewestPlayed":
+        return sorted(by_name, key=lambda row: int(row["plays"]))
     return by_name
 
 
 class ArtistPageModel(QObject):
-    """The page of one artist: its tracks, and the two override actions.
-
-    ``oneArtistCredits`` and ``splitCredits`` name the credit texts that each action changes,
-    so the page can show what the action applies to before the user chooses it.
-    """
+    """The page of one artist: its tracks, name and track count."""
 
     changed = Signal()
     _loaded = Signal(object, int)
@@ -195,22 +273,6 @@ class ArtistPageModel(QObject):
         entry = self._service.index.entry(self._key) if self._key else None
         return entry.track_count if entry is not None else 0
 
-    @Property(list, notify=changed)
-    def oneArtistCredits(self) -> list[str]:
-        return self._service.one_artist_credits(self._key) if self._key else []
-
-    @Property(list, notify=changed)
-    def splitCredits(self) -> list[str]:
-        return self._service.split_credits(self._key) if self._key else []
-
-    @Property(bool, notify=changed)
-    def canMakeOneArtist(self) -> bool:
-        return bool(self.oneArtistCredits)
-
-    @Property(bool, notify=changed)
-    def canSplit(self) -> bool:
-        return bool(self.splitCredits)
-
     @Slot(str)
     def open(self, key: str) -> None:
         """Show the page of the artist ``key``; an unknown key clears the page."""
@@ -224,18 +286,6 @@ class ArtistPageModel(QObject):
         self._generation += 1
         self._tracks.replace([])
         self.changed.emit()
-
-    @Slot()
-    def makeOneArtist(self) -> None:
-        """ "This is one artist": keep the credits of this artist whole."""
-        if self._key:
-            self._service.make_one_artist(self._key)
-
-    @Slot()
-    def splitArtist(self) -> None:
-        """ "Split into separate artists": cut the credits of this artist at every junction."""
-        if self._key:
-            self._service.split_artist(self._key)
 
     def _reload(self) -> None:
         self._generation += 1

@@ -19,6 +19,7 @@ been checked against the binary or the text, and must be checked before a binary
 | PyInstaller | Build tool, not redistributed | GPL v2 with an exception for the executables it produces | To confirm against the locked version |
 | Plus Jakarta Sans | Display font (Bold, ExtraBold) | SIL Open Font License 1.1 | Licence text in `LICENSES/PlusJakartaSans-OFL.txt` |
 | Geist Sans | Interface font | Expected under the SIL Open Font License | Unverified: font files are not versioned in the repository |
+| Simple Icons 13.21.0 (`https://simpleicons.org`), 10 logos in `resources/icons/brand-*.svg` | Brand logos that label source links of an artist (plan 139) | CC0-1.0 (`LICENSES/CC0-1.0.txt`) | The CC0 text covers the drawings only. Brand logos are trademarks of their respective owners; they are used only to label links to those services. Not in this version: Deezer (the website icon is used for it). |
 
 ## Findings of the release review
 

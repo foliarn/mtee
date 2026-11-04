@@ -81,10 +81,16 @@ class _EditBatch:
     changes: tuple[tuple[str, str | None], ...] = ()
     artist_names: tuple[tuple[str, tuple[str, ...]], ...] = ()
     staged: tuple[tuple[str, Any], ...] = ()
+    # A batch that renames an artist in the Artist tags (plan 139.2) carries its label here.
+    rename_label: str = ""
 
     @property
     def is_staged(self) -> bool:
         return self.field == "*"
+
+    @property
+    def is_rename(self) -> bool:
+        return bool(self.rename_label)
 
 
 class MetadataEditorModel(QObject):
@@ -100,6 +106,10 @@ class MetadataEditorModel(QObject):
     noticeRaised = Signal(str)
     valuesLoaded = Signal(object)
     valuesChanged = Signal()
+    # A rename batch finished: its id, and how many files were written and how many were not.
+    artistRenameFinished = Signal(str, int, int)
+    # An undo finished: the id of the batch whose writes it undid, and whether all were undone.
+    undoFinished = Signal(str, bool)
 
     def __init__(
         self,
@@ -136,6 +146,9 @@ class MetadataEditorModel(QObject):
         self._retry_batch: _EditBatch | None = None
         self._undo_operations: list[str] = []
         self._undo_batch_operations: dict[str, tuple[str, ...]] = {}
+        # The batch whose verified writes the next undo reverts, and the source of each undo.
+        self._undo_source = ""
+        self._undo_batch_sources: dict[str, str] = {}
         self._successful_revisions: dict[str, SourceRevision] = {}
         self._waiting_for_release = ""
         self._recovery_operations: list[dict[str, Any]] = []
@@ -802,6 +815,52 @@ class MetadataEditorModel(QObject):
             self._save_message = ""
             self.changed.emit()
 
+    def artist_values(self, track_id: str) -> list[str]:
+        """The Artist tag values of a track as its file holds them, before any credit cut."""
+        source = self._library.source_record(track_id)
+        if source is None:
+            return []
+        snapshot = self._snapshot_of(source)
+        return list(snapshot.artist) if snapshot is not None else []
+
+    def save_artist_rename(self, track_artists: dict[str, list[str]], label: str) -> str:
+        """Queue one batch that writes the Artist tag of each track with the values given.
+
+        The values of a track are written as one credit (``serialize_artists``), as a staged
+        artist save writes them. The batch runs through ``_start_next`` like any save, so its
+        revisions, file access and history are the same, and a success is undone by
+        ``undo_save``. Returns the batch id, or "" when none of the tracks is in the library.
+        """
+        targets: list[_EditTarget] = []
+        names: list[tuple[str, tuple[str, ...]]] = []
+        for track_id, values in track_artists.items():
+            source = self._library.source_record(str(track_id))
+            if source is None:
+                continue
+            targets.append(_EditTarget(source.track_id, source.revision))
+            names.append((source.track_id, tuple(values)))
+        if not targets:
+            return ""
+        batch = _EditBatch(
+            batch_id=str(uuid.uuid4()),
+            draft_id=str(uuid.uuid4()),
+            field="*",
+            value=None,
+            targets=tuple(targets),
+            draft_selection=tuple(target.track_id for target in targets),
+            artist_names=tuple(names),
+            rename_label=label or "Rename artist",
+        )
+        self._retry_batch = None
+        self._pending.append(batch)
+        if self._active is None:
+            self._start_next()
+        else:
+            self._save_state = "saving"
+            self._save_message = ""
+            self.changed.emit()
+        return batch.batch_id
+
     @Slot()
     def finish_save(self) -> None:
         if self._save_state == "saved":
@@ -891,6 +950,7 @@ class MetadataEditorModel(QObject):
 
         self._active = _EditBatch(batch_id, draft_id, "", None, (), ())
         self._undo_batch_operations[batch_id] = operation_ids
+        self._undo_batch_sources[batch_id] = self._undo_source
         self._jobs.submit(run, label="Undo metadata edit", summary=fixed("Metadata edit undone"))
 
     @Slot()
@@ -992,6 +1052,9 @@ class MetadataEditorModel(QObject):
                 for operation_id, result in zip(operation_ids, results, strict=False)
                 if result.status != "saved"
             ]
+            undone_batch = self._undo_batch_sources.pop(batch.batch_id, "")
+            if not self._undo_operations:
+                self._undo_source = ""
             self._retry_batch = None
             self._save_state = "saved" if not failed else "error"
             self._save_message = (
@@ -1001,10 +1064,13 @@ class MetadataEditorModel(QObject):
             if successful:
                 self.sourceChanged.emit()
             self.changed.emit()
+            if undone_batch:
+                self.undoFinished.emit(undone_batch, not failed)
             if self._pending:
                 self._start_next()
             return
         self._undo_operations = [item.operation_id for item in successful if item.operation_id]
+        self._undo_source = batch.batch_id if self._undo_operations else ""
         for result in successful:
             if result.revision is not None:
                 self._successful_revisions[result.track_id] = result.revision
@@ -1028,14 +1094,19 @@ class MetadataEditorModel(QObject):
                 if successful
                 else details or "Could not save the metadata."
             )
-            self._retry_batch = replace(
-                batch,
-                batch_id=str(uuid.uuid4()),
-                targets=tuple(
-                    target
-                    for target, result in zip(batch.targets, results, strict=False)
-                    if result.status != "saved"
-                ),
+            # A failed rename is reported, not retried: its profile move is tied to this batch.
+            self._retry_batch = (
+                None
+                if batch.is_rename
+                else replace(
+                    batch,
+                    batch_id=str(uuid.uuid4()),
+                    targets=tuple(
+                        target
+                        for target, result in zip(batch.targets, results, strict=False)
+                        if result.status != "saved"
+                    ),
+                )
             )
         else:
             self._save_state = "saved"
@@ -1046,6 +1117,8 @@ class MetadataEditorModel(QObject):
         if successful:
             self.sourceChanged.emit()
         self.changed.emit()
+        if batch.is_rename:
+            self.artistRenameFinished.emit(batch.batch_id, len(successful), len(failed))
         if self._pending:
             self._start_next()
 

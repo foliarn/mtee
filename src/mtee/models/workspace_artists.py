@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ArtistIndexEffects",
+    "ArtistRenameRecord",
     "decide_artist_index_effects",
     "format_artist_decision_message",
     "prepare_artist_playback_rows",
@@ -30,6 +31,22 @@ class ArtistIndexEffects:
     stale_tabs: list[tuple[str, str]]
     retitled_tabs: list[tuple[str, str]]
     reloaded_tab_ids: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class ArtistRenameRecord:
+    """The last rename of an artist, kept for Ctrl+Z (plan 139.2).
+
+    ``profiles`` is the artist profile snapshot taken before the write, ``overrides`` the credit
+    choices as they were before the rename (``None`` for a key that had none).
+    """
+
+    batch_id: str
+    key: str
+    new_key: str
+    name: str
+    profiles: Any
+    overrides: dict[str, Any]
 
 
 def decide_artist_index_effects(

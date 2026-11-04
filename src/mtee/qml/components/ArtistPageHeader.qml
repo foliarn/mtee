@@ -1,11 +1,12 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Effects
 import Mtee
 
 // Header of an artist page of the Artists view, laid out like the playlist page: a rounded
-// cover (the artwork of the first track in album order), "Artist", the name in the display
-// font, the track count and the credits the artist was cut from, then Play, Shuffle and the
-// "…" menu. The menu holds the two credit actions of the core index; nothing else is edited.
+// cover (the artist image, else a mosaic of the first tracks' covers), "Artist", the name in
+// the display font, the track count and the source links, then Play, Shuffle and Like.
+// A click on the cover or the name opens the Edit dialog (plan 139.6).
 Item {
     id: header
 
@@ -15,12 +16,31 @@ Item {
     readonly property bool compact: width < 800
     readonly property int coverSize: compact ? Theme.playlistCoverCompact : Theme.playlistCoverLarge
     readonly property int playRow: 56
-    // Read again when the index is rebuilt: an action, a scan or a tag edit may change it.
+    // Read again when the index is rebuilt: a scan or a tag edit may change it.
     readonly property var info: { workspace.artistRevision; return workspace.artistInfo(tab.ref) }
-    readonly property string coverSource: trackModel.count > 0 ? (trackModel.rows[0].coverUrl || "") : ""
-    readonly property string fromText: info.oneArtistCredits.map(credit => "“" + credit + "”").join(", ")
+    // Read again when the profile changes: a like, an image or a link.
+    readonly property var profile: { workspace.artistProfilesRevision; return workspace.artistProfile(tab.ref) }
+    readonly property string imageUrl: profile.imageUrl || ""
+    readonly property var mosaic: {
+        trackModel.count
+        return (trackModel.rows || []).map(row => row.coverUrl).filter(Boolean).slice(0, 4)
+    }
+    readonly property var links: profile.links || []
     // 24 above the cover, the cover, 24, the Play row, 24 below.
     implicitHeight: 24 + coverSize + 24 + playRow + 24
+
+    function linkIcon(kind) {
+        return kind === "website" || kind === "deezer" ? "website" : "brand-" + kind
+    }
+
+    function openLink(url) {
+        if (url.startsWith("http://") || url.startsWith("https://"))
+            Qt.openUrlExternally(url)
+    }
+
+    function openEditor() {
+        editDialog.show(header.tab.ref, header.info.name || header.tab.title)
+    }
 
     // Soft shadow behind the cover, drawn by a rounded plate under it.
     Rectangle {
@@ -47,13 +67,37 @@ Item {
         y: 24
         width: header.coverSize
         height: width
-        source: header.coverSource
-        covers: []
+        source: ""
+        covers: header.imageUrl.length > 0 ? [] : header.mosaic
+        opacity: coverHit.containsMouse ? 0.85 : 1.0
         layer.enabled: true
         layer.effect: MultiEffect {
             maskEnabled: true
             maskSource: coverMask
         }
+
+        // The artist image, centre-cropped to the square cover.
+        Image {
+            objectName: "artistImage"
+            anchors.fill: parent
+            visible: header.imageUrl.length > 0
+            source: header.imageUrl
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            smooth: true
+        }
+    }
+
+    MouseArea {
+        id: coverHit
+        objectName: "artistCoverHit"
+        x: cover.x
+        y: cover.y
+        width: cover.width
+        height: cover.height
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: header.openEditor()
     }
 
     // Rounds the cover like the plate behind it.
@@ -89,10 +133,11 @@ Item {
         }
 
         Text {
+            id: titleText
             objectName: "artistTitleText"
             width: parent.width
             text: header.info.name || header.tab.title
-            color: Theme.textPrimary
+            color: nameHit.containsMouse ? Theme.primary : Theme.textPrimary
             font.family: Theme.displayFontFamily
             font.weight: Theme.displayFontWeight
             font.pixelSize: header.compact ? Theme.playlistTitleCompact : Theme.playlistTitleLarge
@@ -101,18 +146,53 @@ Item {
             minimumPixelSize: Theme.playlistTitleMin
             maximumLineCount: 1
             elide: Text.ElideRight
+
+            MouseArea {
+                id: nameHit
+                objectName: "artistNameHit"
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: header.openEditor()
+            }
         }
 
         Text {
             objectName: "artistTrackCount"
             width: parent.width
             text: header.info.trackCount + (header.info.trackCount === 1 ? " track" : " tracks")
-                + (header.fromText.length > 0 ? "  ·  from " + header.fromText : "")
                 + ((header.trackModel.hiddenCount || 0) > 0 ? "  ·  " + header.trackModel.hiddenCount + " hidden" : "")
             elide: Text.ElideRight
             color: Theme.textSecondary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSecondary
+        }
+
+        // Source links (plan 139, decision 11): one 24 px button per link, hidden when none.
+        Row {
+            objectName: "artistSources"
+            visible: header.links.length > 0
+            height: visible ? 24 : 0
+            spacing: 8
+
+            Repeater {
+                model: header.links
+
+                delegate: IconButton {
+                    required property var modelData
+                    required property int index
+                    objectName: "artistLink_" + index
+                    width: 24
+                    height: 24
+                    radius: 4
+                    icon: header.linkIcon(modelData.id)
+                    iconSize: 16
+                    iconColor: Theme.textSecondary
+                    hoverColor: Theme.textPrimary
+                    tip: modelData.label
+                    onClicked: header.openLink(modelData.url)
+                }
+            }
         }
     }
 
@@ -148,33 +228,23 @@ Item {
         }
 
         IconButton {
-            id: moreButton
-            objectName: "artistMoreButton"
+            objectName: "artistLikeButton"
+            readonly property bool liked: header.profile.liked
             width: 56
             height: 56
             radius: width / 2
-            icon: "more"
+            icon: liked ? "heart-filled" : "heart"
             iconSize: 24
-            tip: "More actions for this artist"
-            onClicked: artistMenu.popup(moreButton, 0, moreButton.height)
+            iconColor: liked ? Theme.secondary : Theme.textPrimary
+            hoverColor: liked ? Theme.secondary : Theme.textPrimary
+            tip: liked ? "Unlike" : "Like"
+            onClicked: header.workspace.toggleArtistLike(header.tab.ref)
         }
     }
 
-    AppMenu {
-        id: artistMenu
-        objectName: "artistActionsMenu"
-
-        AppMenuItem {
-            objectName: "thisIsOneArtist"
-            text: "This is one artist"
-            enabled: header.info.oneArtistCredits.length > 0
-            onTriggered: header.workspace.makeArtistOneArtist(header.tab.ref)
-        }
-        AppMenuItem {
-            objectName: "splitArtists"
-            text: "Split into separate artists"
-            enabled: header.info.splitCredits.length > 0
-            onTriggered: header.workspace.splitArtist(header.tab.ref)
-        }
+    ArtistEditDialog {
+        id: editDialog
+        workspace: header.workspace
+        parent: Overlay.overlay
     }
 }

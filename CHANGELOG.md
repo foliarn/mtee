@@ -5,6 +5,17 @@ All notable changes to MTEE are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- An Artists page, opened by clicking "Artists" at the top of the Artists sidebar. It lists every
+  artist with its tracks and plays, sortable, in a list or as artwork.
+- Artist profiles: an image, source links (Spotify, TIDAL, SoundCloud, Deezer, Beatport, Bandcamp,
+  Instagram, TikTok, X, YouTube, Apple Music and any website) and a like.
+- An Edit dialog on the artist page: click the name or the cover.
+- Renaming an artist rewrites the Artist tag of its files. Renaming into an existing artist merges
+  them after a warning. Ctrl+Z undoes the rename or merge.
+- Liked artists show a heart in the sidebar. A button shows liked artists only.
+- "Most played" and "Fewest played" sorts for artists.
+
 ### Changed
 - The Explorer tree draws songs in the secondary text colour, so they differ from folders.
 - The plugin status (Running, Installed, Failed) is a coloured word in the Plugins list, not a chip.
@@ -17,6 +28,13 @@ All notable changes to MTEE are listed here. The format follows
   plugins that only a marketplace lists; each group by name.
 - A plugin's README is drawn in MTEE's own style: headings, paragraphs, lists, links, inline code
   and code blocks. Images and HTML are left out.
+- The search button of a track list is the leftmost control of its toolbar, so opening it moves
+  nothing.
+- An artist without an image shows a mosaic of the covers of its first tracks.
+
+### Removed
+- "This is one artist" and "Split into separate artists" are gone from the artist page. Choices
+  already made keep applying; the tag editor still asks.
 
 ### Fixed
 - Reading the plugin lists at startup is silent: no balloon and no Tasks entry. A failed list is
@@ -27,6 +45,7 @@ All notable changes to MTEE are listed here. The format follows
 - The switch and the Install or Update button of a plugin sit beside its name, centred, not at the
   top right of the header.
 - The underline of the selected Settings tab sits under the first tab's label, not 12 px to its right.
+- The Top artists list of the Profile page shows the artist names again.
 
 ## [0.3.0] - 2026-11-04 - GUI Update
 

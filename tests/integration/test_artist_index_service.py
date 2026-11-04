@@ -120,9 +120,7 @@ def test_one_artist_choice_keeps_the_credit_and_survives_a_restart(qapp, library
     assert "status" in _names(service)
 
     # Both spellings of the credit are one choice: they share one key.
-    credits = service.one_artist_credits("status")
-    assert len(credits) == 1 and credits[0].casefold() == "chase & status"
-    assert service.make_one_artist("status") == 1
+    service.record_credit_choice("chase & status", one_artist=True)
     _settle(qapp, service)
     names = _names(service)
     assert "status" not in names and "chase & status" in names
@@ -140,10 +138,8 @@ def test_split_choice_cuts_a_name_that_was_kept_whole(qapp, library_setup) -> No
     jobs, service = _service(qapp, database, library)
     _settle(qapp, service)
     assert "camo & krooked" in _names(service)
-    assert service.split_credits("camo & krooked") == ["Camo & Krooked"]
-    assert service.split_credits("chase") == []  # a plain name has nothing to cut
 
-    assert service.split_artist("camo & krooked") == 1
+    service.record_credit_choice("Camo & Krooked", one_artist=False)
     _settle(qapp, service)
     names = _names(service)
     assert "camo" in names and "krooked" in names and "camo & krooked" not in names
@@ -154,7 +150,7 @@ def test_removing_a_choice_restores_the_default_cut(qapp, library_setup) -> None
     database, library, _music = library_setup
     jobs, service = _service(qapp, database, library)
     _settle(qapp, service)
-    service.make_one_artist("status")
+    service.record_credit_choice("Chase & Status", one_artist=True)
     _settle(qapp, service)
     key = service.overrides()[0]["key"]
     assert service.remove_override(key) is True
@@ -225,14 +221,9 @@ def test_the_artist_list_and_page_models_follow_the_index(qapp, library_setup) -
     titles = [row["title"] for row in cast(TrackListModel, page.tracks).rows_snapshot()]
     assert titles == sorted(titles, key=str.casefold)
     assert page.name == "Sub Focus" and page.trackCount == 2
-    assert page.oneArtistCredits == ["Sub Focus & Wilkinson"] and page.canSplit is False
 
     page.open("status")
-    assert page.canMakeOneArtist is True
-    assert [credit.casefold() for credit in cast(list[str], page.oneArtistCredits)] == [
-        "chase & status"
-    ]
-    page.makeOneArtist()
+    service.record_credit_choice("Chase & Status", one_artist=True)
     _settle(qapp, service, refresh=False)
     assert page.artistKey == ""  # "Status" no longer exists: the page is closed
     jobs.shutdown()

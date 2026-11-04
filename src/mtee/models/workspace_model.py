@@ -10,10 +10,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from PySide6.QtCore import Property, QEvent, QObject, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QEvent, QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QMouseEvent, QWindow
 
 from mtee.domain.artist_index import DEFAULT_ARTIST_SORT
+from mtee.domain.artist_links import normalize_link, recognize
+from mtee.domain.artist_rename import rename_in_credit
+from mtee.domain.artists import clean_name, normalize_key
 from mtee.domain.job_summaries import fixed, scan_summary
 from mtee.domain.jobs import JobCancelledError, JobId
 from mtee.domain.navigation_history import NavigationLocation
@@ -46,8 +49,8 @@ from mtee.models.workspace_actions import (
     should_prepare_track_inspection,
 )
 from mtee.models.workspace_artists import (
+    ArtistRenameRecord,
     decide_artist_index_effects,
-    format_artist_decision_message,
     prepare_artist_playback_rows,
     sort_artist_tracks,
 )
@@ -159,6 +162,7 @@ from mtee.services.platform.shell_reveal import WindowsShellReveal
 if TYPE_CHECKING:
     from mtee.domain.artist_index import ArtistEntry, ArtistIndex
     from mtee.services.artist_index_service import ArtistIndexService
+    from mtee.services.artist_profile_service import ArtistProfileService
 
 __all__ = ["WorkspaceModel"]
 
@@ -225,8 +229,10 @@ class WorkspaceModel(QObject):
     renameFileRequested = Signal(str, str)
     enqueuePrepared = Signal(int, object)
     artistsChanged = Signal()
+    artistProfilesChanged = Signal()
     availabilityFilterChanged = Signal()
     taskFocusRequested = Signal(str)
+    artistRowsReady = Signal(str, bool, object)
 
     def __init__(
         self,
@@ -235,6 +241,7 @@ class WorkspaceModel(QObject):
         session: WorkspaceRepository,
         jobs: JobService,
         player: PlayerModel | None = None,
+        artist_profiles: ArtistProfileService | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -242,6 +249,11 @@ class WorkspaceModel(QObject):
         self._session = session
         self._jobs = jobs
         self._player = player
+        # The core artist profiles (image, links, liked): None without a profile store.
+        self._artist_profiles = artist_profiles
+        self._artist_profiles_revision = 0
+        if artist_profiles is not None:
+            artist_profiles.profilesChanged.connect(self._on_artist_profiles_changed)
         self._playlists_model: PlaylistsModel | None = None
         self._genre_manager_factory: Callable[[], QObject] | None = None
         self._genre_manager_model: QObject | None = None
@@ -265,10 +277,18 @@ class WorkspaceModel(QObject):
         # The core artist index: the Artists view, the artist links and the artist tabs.
         self._artist_index: ArtistIndexService | None = None
         self._artist_list: ArtistListModel | None = None
+        # The list of the Artists list page (one for the workspace, made on first use).
+        self._artist_list_page: ArtistListModel | None = None
+        # Every artist list made by the workspace (the sidebar, the list page): they share the sort.
+        self._artist_lists: list[ArtistListModel] = []
         self._artist_revision = 0
         self._artist_index_seen: ArtistIndex | None = None
         # An artist action in progress: the artist it was made on and the credits it changes.
         self._pending_artist_choice: tuple[str, frozenset[str]] | None = None
+        # The last artist rename (plan 139.2): the one Ctrl+Z puts back, and the artist page
+        # to open once the index shows the new name.
+        self._last_rename: ArtistRenameRecord | None = None
+        self._pending_rename_open: tuple[str, str] | None = None
         self._scanner = LibraryScanner()
         self._reader = MetadataReader()
         self._shell_reveal = WindowsShellReveal()
@@ -375,6 +395,7 @@ class WorkspaceModel(QObject):
         self.folderRootsReady.connect(self._on_folder_roots_ready)
         self.folderBranchReady.connect(self._on_folder_branch_ready)
         self.trackRowsReady.connect(self._on_track_rows_ready)
+        self.artistRowsReady.connect(self._on_artist_rows_ready)
         self.explorerTrackReady.connect(self._on_explorer_track_ready)
         self.enqueuePrepared.connect(self._on_enqueue_prepared)
         self._plugin_ui.tabRequested.connect(self.openPluginTab)
@@ -1406,6 +1427,8 @@ class WorkspaceModel(QObject):
         editor.changed.connect(self.metadataChanged.emit)
         editor.sourceChanged.connect(self._on_metadata_changed)
         editor.noticeRaised.connect(self._set_message)
+        editor.artistRenameFinished.connect(self._on_artist_rename_finished)
+        editor.undoFinished.connect(self._on_artist_rename_undone)
         self.selectionChanged.connect(editor.refresh_selection)
         self.selectionChanged.connect(self._prepare_visible_metadata)
         editor.refresh_selection()
@@ -1418,15 +1441,53 @@ class WorkspaceModel(QObject):
         if self._artist_index is not None:
             raise RuntimeError("An artist index is already attached to this workspace.")
         self._artist_index = service
-        self._artist_list = ArtistListModel(service, self, self._artist_sort)
-        self._artist_list.sortChanged.connect(self._on_artist_sort_changed)
+        self._artist_list = self.new_artist_list_model()
         service.indexChanged.connect(self._on_artist_index_changed)
+        service.extrasChanged.connect(self._push_artist_extras)
 
-    def _on_artist_sort_changed(self) -> None:
-        """Keep the chosen order of the Artists list and save the workspace with it."""
-        if self._artist_list is not None:
-            self._artist_sort = str(self._artist_list.sortMode)
-            self._persist()
+    def new_artist_list_model(self) -> ArtistListModel:
+        """A new artist list (sidebar or list page) that takes the saved sort and stays in sync.
+
+        Every list made here shares one saved sort: a change in any of them sets the others and
+        is saved with the workspace. The plays and covers of the index are pushed to it.
+        """
+        if self._artist_index is None:
+            raise RuntimeError("No artist index is attached to this workspace.")
+        model = ArtistListModel(
+            self._artist_index, self, self._artist_sort, profiles=self._artist_profiles
+        )
+        model.sortChanged.connect(lambda: self._on_artist_sort_changed(model))
+        self._artist_lists.append(model)
+        model.set_play_counts(self._artist_index.play_counts())
+        model.set_covers(self._artist_index.covers())
+        return model
+
+    @Slot(result=QObject)
+    def artistListPage(self) -> QObject | None:
+        """The artist list of the Artists list page: one per workspace, with its own filters."""
+        if self._artist_index is None:
+            return None
+        if self._artist_list_page is None:
+            self._artist_list_page = self.new_artist_list_model()
+        return self._artist_list_page
+
+    def _on_artist_sort_changed(self, source: ArtistListModel) -> None:
+        """Keep the chosen order of every artist list and save the workspace with it."""
+        self._artist_sort = str(source.sortMode)
+        for model in self._artist_lists:
+            if model is not source and model.sortMode != self._artist_sort:
+                model.setSortMode(self._artist_sort)
+        self._persist()
+
+    def _push_artist_extras(self) -> None:
+        """Give every artist list the plays and covers of the finished read."""
+        if self._artist_index is None:
+            return
+        counts = self._artist_index.play_counts()
+        covers = self._artist_index.covers()
+        for model in self._artist_lists:
+            model.set_play_counts(counts)
+            model.set_covers(covers)
 
     @Property(QObject, notify=layoutChanged)
     def artistList(self) -> QObject | None:
@@ -1440,7 +1501,7 @@ class WorkspaceModel(QObject):
 
     @Slot(str, result=dict)
     def artistInfo(self, key: str) -> dict[str, Any]:
-        """Header facts of an artist page: name, track count and the credits of each action."""
+        """Header facts of an artist page: its name and track count."""
         service = self._artist_index
         entry = self._artist_entry(str(key))
         if service is None or entry is None:
@@ -1448,44 +1509,87 @@ class WorkspaceModel(QObject):
                 "key": str(key),
                 "name": "",
                 "trackCount": 0,
-                "oneArtistCredits": [],
-                "splitCredits": [],
             }
         return {
             "key": entry.key,
             "name": entry.name,
             "trackCount": entry.track_count,
-            "oneArtistCredits": service.one_artist_credits(entry.key),
-            "splitCredits": service.split_credits(entry.key),
         }
 
-    @Slot(str)
-    def makeArtistOneArtist(self, key: str) -> None:
-        """ "This is one artist": keep the credits of this artist whole."""
-        self._apply_artist_choice(str(key), one_artist=True)
+    @Property(int, notify=artistProfilesChanged)
+    def artistProfilesRevision(self) -> int:
+        """Counts the changes of the artist profiles (like, image, links); bindings read it."""
+        return self._artist_profiles_revision
 
-    @Slot(str)
-    def splitArtist(self, key: str) -> None:
-        """ "Split into separate artists": cut the credits of this artist at every junction."""
-        self._apply_artist_choice(str(key), one_artist=False)
+    def _on_artist_profiles_changed(self) -> None:
+        self._artist_profiles_revision += 1
+        self.artistProfilesChanged.emit()
 
-    def _apply_artist_choice(self, key: str, *, one_artist: bool) -> None:
-        service = self._artist_index
-        if service is None or self._artist_entry(key) is None:
-            return
-        credits = service.one_artist_credits(key) if one_artist else service.split_credits(key)
-        if not credits:
-            self._set_message("This artist has no credit to change.")
-            return
-        if one_artist:
-            service.make_one_artist(key)
-        else:
-            service.split_artist(key)
-        # The index is rebuilt in the background. The artist the choice produces is opened
-        # when that rebuild lands, in _on_artist_index_changed.
-        origins, message = format_artist_decision_message(credits, one_artist=one_artist)
-        self._pending_artist_choice = (key, origins)
-        self._set_message(message)
+    @Slot(str, result=dict)
+    def artistProfile(self, key: str) -> dict[str, Any]:
+        """The user's profile of an artist: liked mark, image URL and source links (plan 139)."""
+        service = self._artist_profiles
+        if service is None:
+            return {"liked": False, "imageUrl": "", "links": []}
+        profile = service.profile(str(key))
+        links = [recognize(url) for url in profile.links] if profile is not None else []
+        return {
+            "liked": bool(profile is not None and profile.liked),
+            "imageUrl": service.image_url(str(key)),
+            "links": links,
+        }
+
+    @Slot(str, result=bool)
+    def toggleArtistLike(self, key: str) -> bool:
+        """Like or unlike an artist; return the new liked state."""
+        if self._artist_profiles is None:
+            return False
+        return self._artist_profiles.toggle_liked(str(key))
+
+    @Slot(str, list, result=dict)
+    def setArtistLinks(self, key: str, links: list) -> dict[str, Any]:
+        """Replace the source links of an artist; ``{ok, error}``."""
+        if self._artist_profiles is None:
+            return {"ok": False, "error": "Artist profiles are unavailable."}
+        ok, error = self._artist_profiles.set_links(str(key), [str(text) for text in links])
+        return {"ok": ok, "error": error}
+
+    @Slot(str, str, result=dict)
+    def setArtistImage(self, key: str, source: str) -> dict[str, Any]:
+        """Use the image at ``source`` (a path or a file URL) for an artist.
+
+        Returns ``{ok, error, warning}``.
+        """
+        if self._artist_profiles is None:
+            return {"ok": False, "error": "Artist profiles are unavailable.", "warning": ""}
+        text = str(source)
+        path = QUrl(text).toLocalFile() if text.startswith("file:") else text
+        ok, message = self._artist_profiles.set_image(str(key), path)
+        if ok and message:
+            self._set_message(message)
+        return {
+            "ok": ok,
+            "error": "" if ok else message,
+            "warning": message if ok else "",
+        }
+
+    @Slot(str, result=dict)
+    def removeArtistImage(self, key: str) -> dict[str, Any]:
+        """Remove the image of an artist; ``{ok, error, warning}``."""
+        if self._artist_profiles is None:
+            return {"ok": False, "error": "Artist profiles are unavailable.", "warning": ""}
+        ok, warning = self._artist_profiles.remove_image(str(key))
+        if warning:
+            self._set_message(warning)
+        return {"ok": ok, "error": "", "warning": warning}
+
+    @Slot(str, result=dict)
+    def recognizeArtistLink(self, text: str) -> dict[str, Any]:
+        """The service of a typed link, for the live preview: ``{ok, id, label, url}``."""
+        url = normalize_link(str(text))
+        if url is None:
+            return {"ok": False, "id": "", "label": "", "url": ""}
+        return {"ok": True, **recognize(url)}
 
     def _on_artist_index_changed(self) -> None:
         """Follow a finished index build: open the artist an action produced, refresh the tabs.
@@ -1528,6 +1632,12 @@ class WorkspaceModel(QObject):
 
         if effects.retitled_tabs or effects.stale_tabs:
             self.layoutChanged.emit()
+
+        # A rename opens its artist once the index holds the new name (plan 139.2).
+        pending_open = self._pending_rename_open
+        if pending_open is not None and index.entry(pending_open[0]) is not None:
+            self._pending_rename_open = None
+            self.openArtistPage(pending_open[0], pending_open[1])
 
     def _artist_entry(self, key: str) -> ArtistEntry | None:
         return self._artist_index.index.entry(key) if self._artist_index is not None else None
@@ -3027,6 +3137,134 @@ class WorkspaceModel(QObject):
         self.selectionChanged.emit()
         self._persist()
 
+    @Slot(str, str, result=dict)
+    def artistRenamePreview(self, key: str, new_name: str) -> dict[str, Any]:
+        """What renaming the artist ``key`` to ``new_name`` would do; nothing is written.
+
+        A name that another artist already has is a merge: the tracks are credited to that
+        artist, and its spelling is kept.
+        """
+        name = clean_name(str(new_name))
+        entry = self._artist_entry(str(key))
+        preview: dict[str, Any] = {
+            "ok": False,
+            "error": "",
+            "merge": False,
+            "targetKey": normalize_key(name),
+            "targetName": name,
+            "targetTracks": 0,
+            "tracks": entry.track_count if entry is not None else 0,
+            "unchanged": False,
+        }
+        if entry is None:
+            preview["error"] = "This artist is not in the library."
+            return preview
+        if not name:
+            preview["error"] = "Enter a name for the artist."
+            return preview
+        preview["ok"] = True
+        if normalize_key(name) == entry.key and name == entry.name:
+            preview["unchanged"] = True
+            return preview
+        target = self._artist_entry(normalize_key(name))
+        if target is not None and target.key != entry.key:
+            preview.update(
+                merge=True,
+                targetName=target.name,
+                targetTracks=target.track_count,
+            )
+        return preview
+
+    @Slot(str, str)
+    def renameArtist(self, key: str, new_name: str) -> None:
+        """Rename an artist in the Artist tag of every file that credits it (plan 139.2).
+
+        Only the part of each credit that names the artist changes. A merge keeps the spelling
+        of the artist it joins. The write is one batch of the metadata editor: the profile and
+        the credit choices follow when it succeeds, and Ctrl+Z puts them back.
+        """
+        preview = self.artistRenamePreview(key, new_name)
+        if not preview["ok"]:
+            self._set_message(str(preview["error"]))
+            return
+        service = self._artist_index
+        editor = self._metadata_editor
+        entry = self._artist_entry(str(key))
+        if service is None or editor is None or entry is None:
+            self._set_message("Renaming is not available here.")
+            return
+        if preview["unchanged"]:
+            return
+        # The preview names the merge target's spelling when there is one, else the typed name.
+        target_name = str(preview["targetName"])
+        new_key = str(preview["targetKey"])
+        rules = service.rules()
+        track_artists: dict[str, list[str]] = {}
+        for track_id in service.tracks_of(entry.key):
+            values = editor.artist_values(track_id)
+            renamed = [rename_in_credit(value, entry.key, target_name, rules) for value in values]
+            if renamed != values:
+                track_artists[track_id] = renamed
+        if not track_artists:
+            self._set_message(f"No file credits “{entry.name}” with a name to change.")
+            return
+        profiles = (
+            self._artist_profiles.snapshot(list(dict.fromkeys([entry.key, new_key])))
+            if self._artist_profiles is not None
+            else None
+        )
+        overrides = service.rename_credit_overrides(entry.key, target_name)
+        batch_id = editor.save_artist_rename(track_artists, f"Rename artist “{entry.name}”")
+        if not batch_id:
+            service.restore_credit_overrides(overrides)
+            self._set_message("None of the files of this artist could be found to rename.")
+            return
+        self._last_rename = ArtistRenameRecord(
+            batch_id=batch_id,
+            key=entry.key,
+            new_key=new_key,
+            name=target_name,
+            profiles=profiles,
+            overrides=overrides,
+        )
+        self._pending_rename_open = None
+        self._set_message(f"Renaming “{entry.name}” in {len(track_artists)} file(s)…")
+
+    @Slot(str, int, int)
+    def _on_artist_rename_finished(self, batch_id: str, succeeded: int, failed: int) -> None:
+        """Move the profile when at least one file was renamed; otherwise change nothing."""
+        record = self._last_rename
+        if record is None or record.batch_id != batch_id:
+            return
+        if succeeded == 0:
+            self._last_rename = None
+            if self._artist_index is not None:
+                self._artist_index.restore_credit_overrides(record.overrides)
+            reason = self._metadata_editor.saveMessage if self._metadata_editor is not None else ""
+            self._set_message(f"Nothing was renamed: no file could be written. {reason}".strip())
+            return
+        if self._artist_profiles is not None:
+            self._artist_profiles.move(record.key, record.new_key)
+        self._pending_rename_open = (record.new_key, record.name)
+        message = f"Renamed the artist to “{record.name}”."
+        if failed:
+            message += f" {failed} file(s) could not be changed."
+        self._set_message(message)
+
+    @Slot(str, bool)
+    def _on_artist_rename_undone(self, batch_id: str, complete: bool) -> None:
+        """Put back the profile and the credit choices of the last rename once it is undone."""
+        record = self._last_rename
+        if record is None or record.batch_id != batch_id or not complete:
+            return
+        self._last_rename = None
+        if self._artist_profiles is not None and record.profiles is not None:
+            self._artist_profiles.restore(record.profiles)
+        if self._artist_index is not None:
+            self._artist_index.restore_credit_overrides(record.overrides)
+        self._pending_rename_open = None
+        self._set_message(f"Undid the rename to “{record.name}”.")
+
     @Slot(str, list, bool)
     def playArtistRows(self, artist_id: str, rows: list, shuffled: bool) -> None:
         """Play the tracks of an artist page, in order or shuffled."""
@@ -3043,6 +3281,44 @@ class WorkspaceModel(QObject):
             )
         elif not available:
             self._set_message("This artist has no track to play.")
+
+    @Slot(str, bool)
+    def playArtist(self, artist_id: str, shuffled: bool) -> None:
+        """Play the tracks of an artist from its list row (the list page or the menu), not its page.
+
+        The track ids are read on the graphical thread; the rows are read by a job, then played
+        on the graphical thread (plan 139.5).
+        """
+        key = str(artist_id)
+        identifiers = self._artist_track_ids(key)
+        if not identifiers:
+            self.playArtistRows(key, [], shuffled)
+            return
+
+        def read_rows(context: JobContext) -> None:
+            context.raise_if_cancelled()
+            self.artistRowsReady.emit(key, bool(shuffled), self._artist_rows(identifiers))
+
+        with suppress(RuntimeError):
+            self._jobs.submit(
+                read_rows,
+                label="Load artist tracks",
+                visible=False,
+                summary=fixed("Artist tracks loaded"),
+            )
+
+    def _on_artist_rows_ready(self, artist_id: str, shuffled: bool, rows: object) -> None:
+        self.playArtistRows(artist_id, rows if isinstance(rows, list) else [], shuffled)
+
+    @Slot()
+    def openArtistList(self) -> None:
+        """Open the Artists list page as an editor tab; one tab, focused when it is open."""
+        self._cancel_explorer_track_action()
+        self._capture_navigation()
+        self._open_special_tab("artistList", "Artists")
+        self._record_navigation()
+        self.layoutChanged.emit()
+        self._persist()
 
     @Slot(str)
     def openTasks(self, job_id: str = "") -> None:

@@ -56,14 +56,13 @@ class StatisticsSnapshot:
     series: list[dict[str, Any]]
 
 
-def top_artists(plays: Sequence[ArtistTextPlays], rules: CreditRules) -> list[dict[str, Any]]:
-    """Rank the artists of a period, each artist text split with the artist rules.
+def _credited_totals(
+    plays: Sequence[ArtistTextPlays], rules: CreditRules
+) -> tuple[dict[str, int], dict[str, int], dict[str, list[str]]]:
+    """Counted plays, heard time and spellings of each artist key, once per artist text.
 
-    The rules are the ones of the Artists view (``CreditRules``), so a text is cut where the
-    view cuts it and honours the user's choices. An artist takes the counted plays and the
-    heard time of every text that names it, once per text: ``Chase & Status, Camo`` counts
-    once for ``Chase`` and once for ``Camo``. Artists are ranked by counted plays, then by
-    listening time; only those with a counted play are kept.
+    The one splitting rule of the artist rankings: a text names each of its artists once, so
+    ``Chase & Status, Camo`` gives one play to ``Chase`` and one to ``Camo``.
     """
     counted: dict[str, int] = defaultdict(int)
     heard: dict[str, int] = defaultdict(int)
@@ -76,6 +75,32 @@ def top_artists(plays: Sequence[ArtistTextPlays], rules: CreditRules) -> list[di
             counted[key] += play.counted_plays
             heard[key] += play.listening_ms
             names[key].append(name)
+    return counted, heard, names
+
+
+def artist_play_counts(plays: Sequence[ArtistTextPlays], rules: CreditRules) -> dict[str, int]:
+    """All-time counted plays of each artist key, split with the artist rules (no limit).
+
+    Only the artists with at least one counted play are kept. The Artists list reads it for
+    its play column and its play sorts; ``top_artists`` ranks the same counts.
+    """
+    counted, _heard, _names = _credited_totals(plays, rules)
+    return {key: total for key, total in counted.items() if total > 0}
+
+
+def top_artists(plays: Sequence[ArtistTextPlays], rules: CreditRules) -> list[dict[str, Any]]:
+    """Rank the artists of a period, each artist text split with the artist rules.
+
+    The rules are the ones of the Artists view (``CreditRules``), so a text is cut where the
+    view cuts it and honours the user's choices. An artist takes the counted plays and the
+    heard time of every text that names it, once per text: ``Chase & Status, Camo`` counts
+    once for ``Chase`` and once for ``Camo``. Artists are ranked by counted plays, then by
+    listening time; only those with a counted play are kept.
+
+    Each row is ``{"key", "name", "countedPlays", "listeningMs"}``: ``key`` is the normalised
+    artist key and ``name`` the spelling shown (the one the Profile list reads).
+    """
+    counted, heard, names = _credited_totals(plays, rules)
     ranking = [
         (key, choose_spelling(names[key]), counted[key], heard[key])
         for key in counted
@@ -83,7 +108,7 @@ def top_artists(plays: Sequence[ArtistTextPlays], rules: CreditRules) -> list[di
     ]
     ranking.sort(key=lambda item: (-item[2], -item[3], item[1].casefold(), item[0]))
     return [
-        {"key": key, "artist": name, "countedPlays": plays_count, "listeningMs": listened}
+        {"key": key, "name": name, "countedPlays": plays_count, "listeningMs": listened}
         for key, name, plays_count, listened in ranking[:TOP_LIMIT]
     ]
 

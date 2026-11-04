@@ -124,6 +124,7 @@ WindowSurface {
             : group.activeTab.kind === "profile" ? profileComponent
             : group.activeTab.kind === "tasks" ? tasksComponent
             : group.activeTab.kind === "artists" ? artistCatalogComponent
+            : group.activeTab.kind === "artistList" ? artistListComponent
             : group.activeTab.kind === "plugin" ? pluginDetailComponent
             : group.workspace.pluginUi && group.workspace.pluginUi.tabQml(group.activeTab.kind).length > 0 ? pluginTabComponent
             : listComponent
@@ -213,6 +214,16 @@ WindowSurface {
         id: artistCatalogComponent
         ArtistsView {
             workspace: group.workspace
+            bottomInset: group.bottomInset
+        }
+    }
+
+    // The Artists list page (tab kind "artistList"), opened from the sidebar title.
+    Component {
+        id: artistListComponent
+        ArtistListView {
+            workspace: group.workspace
+            tab: group.activeTab
             bottomInset: group.bottomInset
         }
     }

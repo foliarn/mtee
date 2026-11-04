@@ -45,6 +45,7 @@ from mtee.models.trash_model import TrashModel
 from mtee.models.waveform_model import WaveformModel
 from mtee.models.workspace_model import WorkspaceModel
 from mtee.persistence.analysis_repository import AnalysisRepository
+from mtee.persistence.artist_profile_repository import ArtistProfileRepository
 from mtee.persistence.credit_override_repository import CreditOverrideRepository
 from mtee.persistence.database import Database, DatabaseError
 from mtee.persistence.library_repository import LibraryRepository
@@ -70,6 +71,7 @@ from mtee.plugins.source_registry import TrackSourceRegistry
 from mtee.services.analysis_service import AnalysisService
 from mtee.services.app_paths import AppPaths, resolve_app_paths
 from mtee.services.artist_index_service import ArtistIndexService
+from mtee.services.artist_profile_service import ArtistProfileService
 from mtee.services.audio_analyzer import AudioAnalyzer
 from mtee.services.content_replacement import ContentReplacement
 from mtee.services.data_privacy import RestoreLayout, apply_pending_restore
@@ -243,18 +245,28 @@ def _build_runtime(application: QGuiApplication, options: AppOptions) -> _Runtim
         player_model = PlayerModel(
             player_service, application, waveform=waveform_model, accent=accent_model
         )
+        # The core artist profiles (image, source links, liked), kept in the database and the
+        # data directory. Their image copies go to the Recycle Bin when replaced.
+        artist_profiles = ArtistProfileService(
+            ArtistProfileRepository(database), paths.data_dir, parent=application
+        )
         workspace = WorkspaceModel(
             library=library,
             session=workspace_repository,
             jobs=jobs,
             player=player_model,
+            artist_profiles=artist_profiles,
         )
         workspace.attach_playback_settings(playback_settings)
         # The core artist index: the Artists view, the artist links, the tag editor and the
         # top artists cut credits with the same rules. It is rebuilt off the graphical thread
         # after each library change, and the statistics follow each finished build.
         artist_index = ArtistIndexService(
-            library, CreditOverrideRepository(database), jobs, parent=workspace
+            library,
+            CreditOverrideRepository(database),
+            jobs,
+            parent=workspace,
+            play_log=play_log,
         )
         workspace.attach_artist_index(artist_index)
         workspace.libraryChanged.connect(artist_index.refresh)
@@ -284,8 +296,11 @@ def _build_runtime(application: QGuiApplication, options: AppOptions) -> _Runtim
             lambda: _refresh_after_listening(statistics_model, jobs)
         )
         player_service.playLogWritten.connect(workspace.refreshPlayStats)
+        # The play counts of the Artists list follow each stored listening, as the columns do.
+        player_service.playLogWritten.connect(artist_index.refresh_plays)
         # Reset statistics (and any other privacy action) ends with a fresh read.
         data_privacy_model.finished.connect(lambda _message: statistics_model.refresh())
+        data_privacy_model.finished.connect(lambda _message: artist_index.refresh_plays())
         workspace.attach_play_log(play_log)
         playlist_service = PlaylistService(PlaylistsRepository(database), library)
         playlists_model = PlaylistsModel(
@@ -380,7 +395,9 @@ def _build_runtime(application: QGuiApplication, options: AppOptions) -> _Runtim
             device_id=load_or_create_device_id(settings),
             analysis=analysis_repository,
             credit_overrides=CreditOverrideRepository(database),
-            play_log_changed=lambda: _refresh_after_remote_plays(statistics_model, jobs, workspace),
+            play_log_changed=lambda: _refresh_after_remote_plays(
+                statistics_model, jobs, workspace, artist_index
+            ),
             settings_applied=lambda _keys: _apply_synced_settings(
                 playback_settings, profile_model, playlists_model
             ),
@@ -525,11 +542,15 @@ def _build_runtime(application: QGuiApplication, options: AppOptions) -> _Runtim
 
 
 def _refresh_after_remote_plays(
-    statistics: StatisticsModel, jobs: JobService, workspace: WorkspaceModel
+    statistics: StatisticsModel,
+    jobs: JobService,
+    workspace: WorkspaceModel,
+    artists: ArtistIndexService,
 ) -> None:
     """Read the listening figures again after a plugin added the plays of other devices."""
     _refresh_after_listening(statistics, jobs)
     workspace.refreshPlayStats()
+    artists.refresh_plays()
 
 
 def _refresh_after_source_tracks(

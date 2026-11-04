@@ -194,7 +194,9 @@ def test_migration_025_adds_empty_loudness_to_existing_analysis_rows(tmp_path: P
     before_025 = tmp_path / "before-025"
     before_025.mkdir()
     for path in MIGRATIONS_DIR.glob("*.sql"):
-        if not path.name.startswith(("025_", "026_", "027_", "028_", "029_", "030_", "031_")):
+        if not path.name.startswith(
+            ("025_", "026_", "027_", "028_", "029_", "030_", "031_", "032_")
+        ):
             shutil.copy(path, before_025 / path.name)
     database_path = tmp_path / "mtee.sqlite3"
     legacy = Database(database_path, migrations_dir=before_025)
@@ -211,7 +213,7 @@ def test_migration_025_adds_empty_loudness_to_existing_analysis_rows(tmp_path: P
     upgraded = Database(database_path)
     applied = upgraded.migrate()
 
-    assert [migration.version for migration in applied] == [25, 26, 27, 28, 29, 30, 31]
+    assert [migration.version for migration in applied] == [25, 26, 27, 28, 29, 30, 31, 32]
     row = (
         upgraded.connection()
         .execute(

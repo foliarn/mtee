@@ -70,6 +70,7 @@ def ensure_tab_state(
             "convert": "Convert",
             "tasks": "Tasks",
             "marketplaces": "Marketplaces",
+            "artistList": "Artists",
         }.get(kind, "Folder")
         if kind == "folder":
             try:

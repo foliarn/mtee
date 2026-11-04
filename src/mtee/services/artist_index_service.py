@@ -19,23 +19,39 @@ from mtee.domain.artist_index import (
     ArtistEntry,
     ArtistIndex,
     CreditRules,
+    album_track_order,
     build_artist_index,
     has_separator,
 )
+from mtee.domain.artist_rename import rename_in_credit
 from mtee.domain.artists import clean_name, normalize_key
 from mtee.domain.job_summaries import fixed
+from mtee.models.statistics_model import artist_play_counts
 from mtee.persistence.credit_override_repository import CreditOverrideRepository
 from mtee.persistence.library_repository import LibraryRepository
+from mtee.persistence.play_log_repository import ALL_TIME, PlayLogRepository
 from mtee.services.jobs import JobContext, JobService
 
-__all__ = ["ArtistIndexService"]
+__all__ = ["COVER_LIMIT", "ArtistIndexService"]
+
+# The covers of an artist without a picture: the first distinct track covers, in album order.
+COVER_LIMIT = 4
 
 
 class ArtistIndexService(QObject):
-    """Owns the artist index of the library and the credit overrides."""
+    """Owns the artist index of the library, the credit overrides, and the plays and covers.
+
+    The play counts (all-time counted plays of each artist, split with the index rules) and the
+    covers (the first ``COVER_LIMIT`` track covers of each artist) are read by background jobs:
+    after each finished index build, and when ``refresh_plays`` is called after a listening.
+    ``extrasChanged`` is emitted when either result reaches the graphical thread.
+    """
 
     indexChanged = Signal()  # noqa: N815 - Qt signal name, read from QML
+    extrasChanged = Signal()  # noqa: N815 - Qt signal name, read from QML
     _built = Signal(object, int)
+    _playsRead = Signal(object, int)  # noqa: N815 - emitted from a job thread, read here
+    _coversRead = Signal(object, object)  # noqa: N815 - emitted from a job thread, read here
 
     def __init__(
         self,
@@ -43,18 +59,26 @@ class ArtistIndexService(QObject):
         overrides: CreditOverrideRepository,
         jobs: JobService,
         parent: QObject | None = None,
+        *,
+        play_log: PlayLogRepository | None = None,
     ) -> None:
         super().__init__(parent)
         self._library = library
         self._store = overrides
         self._jobs = jobs
+        self._play_log = play_log
         self._index = ArtistIndex()
         self._overrides: dict[str, tuple[str, str]] = overrides.modes()
         self._generation = 0
         self._running = False
         self._submitting = False
         self._last_error = ""
+        self._play_counts: dict[str, int] = {}
+        self._plays_generation = 0
+        self._covers: dict[str, list[str]] = {}
         self._built.connect(self._on_built)
+        self._playsRead.connect(self._on_plays_read)
+        self._coversRead.connect(self._on_covers_read)
 
     # ------------------------------------------------------------------ index
 
@@ -118,8 +142,96 @@ class ArtistIndexService(QObject):
             self._index = result
             self._last_error = ""
             self.indexChanged.emit()
+            # The split rules may have changed, and the covers follow the tracks: read both again.
+            self.refresh_plays()
+            self._start_covers(result)
         else:
             self._last_error = str(result)
+
+    # ------------------------------------------------------------------ plays and covers
+
+    def play_counts(self) -> dict[str, int]:
+        """All-time counted plays of each artist key (see ``artist_play_counts``); a copy."""
+        return dict(self._play_counts)
+
+    def covers(self) -> dict[str, list[str]]:
+        """The track covers (``image://`` URLs, at most ``COVER_LIMIT``) of each artist key.
+
+        Empty until the covers of the current index are read.
+        """
+        return {key: list(urls) for key, urls in self._covers.items()}
+
+    def refresh_plays(self) -> None:
+        """Count the plays of each artist again, in a background job.
+
+        Called after a finished index build and after each stored listening. The newest request
+        wins: a result of an older request is dropped when it arrives.
+        """
+        if self._play_log is None or not self._jobs.accepting:
+            return
+        self._plays_generation += 1
+        generation = self._plays_generation
+        rules = self.rules()
+        play_log = self._play_log
+
+        def count(_context: JobContext) -> None:
+            counts = artist_play_counts(play_log.artist_texts(ALL_TIME), rules)
+            self._playsRead.emit(counts, generation)
+
+        self._submit_read(count, "Count artist plays", "Artist plays counted")
+
+    def _on_plays_read(self, counts: object, generation: int) -> None:
+        if generation != self._plays_generation or not isinstance(counts, dict):
+            return
+        self._play_counts = counts
+        self.extrasChanged.emit()
+
+    def _start_covers(self, index: ArtistIndex) -> None:
+        """Read the covers of ``index`` in a background job: the first tracks in album order.
+
+        The result is kept only if ``index`` is still the current one when it arrives.
+        """
+        track_ids = sorted({track for ids in index.tracks_by_artist.values() for track in ids})
+        library = self._library
+
+        def read(_context: JobContext) -> None:
+            rows = {str(row["id"]): row for row in library.tracks_by_ids(track_ids)}
+            covers: dict[str, list[str]] = {}
+            for key, ids in index.tracks_by_artist.items():
+                ordered = sorted(
+                    (rows[track] for track in ids if track in rows), key=album_track_order
+                )
+                urls: list[str] = []
+                for row in ordered:
+                    url = str(row.get("coverUrl", ""))
+                    if url and url not in urls:
+                        urls.append(url)
+                        if len(urls) == COVER_LIMIT:
+                            break
+                covers[key] = urls
+            self._coversRead.emit(index, covers)
+
+        self._submit_read(read, "Read artist covers", "Artist covers read")
+
+    def _submit_read(self, task: Any, label: str, summary: str) -> None:
+        """Submit a read of the index, its plays or its covers, as a hidden job.
+
+        Like the build, the submission is not a library change: a ``jobSubmitted`` listener that
+        refreshes the index must not start a new build because of it (see ``refresh``).
+        """
+        self._submitting = True
+        try:
+            self._jobs.submit(task, label=label, visible=False, summary=fixed(summary))
+        except RuntimeError:
+            pass  # the application is shutting down
+        finally:
+            self._submitting = False
+
+    def _on_covers_read(self, index: object, covers: object) -> None:
+        if index is not self._index or not isinstance(covers, dict):
+            return
+        self._covers = covers
+        self.extrasChanged.emit()
 
     # ------------------------------------------------------------------ overrides
 
@@ -170,21 +282,42 @@ class ArtistIndexService(QObject):
             self.refresh()
         return written
 
-    def one_artist_credits(self, key: str) -> list[str]:
-        """Credit texts that "This is one artist" would keep whole for the artist ``key``."""
-        return self._index.one_artist_credits(key)
+    def rename_credit_overrides(self, old_key: str, new_name: str) -> dict[str, Any]:
+        """Rewrite the choices whose credit text names the artist ``old_key``.
 
-    def split_credits(self, key: str) -> list[str]:
-        """Credit texts that "Split into separate artists" would cut for the artist ``key``."""
-        return self._index.split_credits(key)
+        Returns the choices as they were before, for every key touched (``None`` for a key that
+        had no choice), so ``restore_credit_overrides`` can put them back on undo.
+        """
+        rules = self.rules()
+        changes: list[tuple[str, str, str, str]] = []
+        for key, (text, mode) in list(self._overrides.items()):
+            renamed = rename_in_credit(text, old_key, new_name, rules)
+            if renamed != text:
+                changes.append((key, renamed, mode, normalize_key(renamed)))
+        before: dict[str, Any] = {}
+        for key, _renamed, _mode, new_key in changes:
+            before.setdefault(key, self._overrides.get(key))
+            before.setdefault(new_key, self._overrides.get(new_key))
+        for key, renamed, mode, new_key in changes:
+            self._store.remove(key)
+            self._store.set_mode(renamed, mode)
+            self._overrides.pop(key, None)
+            self._overrides[new_key] = (renamed, mode)
+        if changes:
+            self.refresh()
+        return before
 
-    def make_one_artist(self, key: str) -> int:
-        """Apply "This is one artist" to the credits of ``key``; return how many were kept."""
-        return self._record(self.one_artist_credits(key), one_artist=True)
-
-    def split_artist(self, key: str) -> int:
-        """Apply "Split into separate artists" to the credits of ``key``."""
-        return self._record(self.split_credits(key), one_artist=False)
+    def restore_credit_overrides(self, before: dict[str, Any]) -> None:
+        """Put back the choices of a snapshot taken by ``rename_credit_overrides``."""
+        for key, value in before.items():
+            self._store.remove(key)
+            self._overrides.pop(key, None)
+            if value is not None:
+                text, mode = value
+                self._store.set_mode(text, mode)
+                self._overrides[key] = (text, mode)
+        if before:
+            self.refresh()
 
     # ------------------------------------------------------------------ ArtistCreditRules
 

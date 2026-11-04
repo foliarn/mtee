@@ -596,6 +596,25 @@ FocusScope {
                 : view.isArtist ? 36 : 14
             spacing: 2
 
+            // The search is the first child: it grows to the left, so the buttons to its right
+            // keep their place when it opens (plan 139.7). The playlist search is hidden on a folder.
+            SearchField {
+                id: folderSearch
+                visible: view.modelBacked && !view.isPlaylist
+                open: view.folderSearchOpen
+                onOpenChanged: view.folderSearchOpen = open
+                expandedWidth: Math.min(220, view.width * 0.25)
+                fieldObjectName: "folderSearchField"
+                buttonObjectName: "folderSearchButton"
+                placeholder: view.isArtist ? "Search this artist" : "Search this folder"
+                tip: view.isArtist ? "Search artist" : "Search folder"
+                text: view.tab.searchQuery || ""
+                onEdited: (text) => {
+                    view.workspace.focusGroup(view.groupId)
+                    view.workspace.setSearch(view.tab.id, text)
+                }
+            }
+
             SearchField {
                 id: playlistSearch
                 visible: view.isPlaylist
@@ -642,23 +661,6 @@ FocusScope {
                 enabled: view.modelBacked
                 tip: "Choose columns"
                 onClicked: columnMenu.popup(chooseColumnsButton, 0, chooseColumnsButton.height)
-            }
-
-            SearchField {
-                id: folderSearch
-                visible: view.modelBacked && !view.isPlaylist
-                open: view.folderSearchOpen
-                onOpenChanged: view.folderSearchOpen = open
-                expandedWidth: Math.min(220, view.width * 0.25)
-                fieldObjectName: "folderSearchField"
-                buttonObjectName: "folderSearchButton"
-                placeholder: view.isArtist ? "Search this artist" : "Search this folder"
-                tip: view.isArtist ? "Search artist" : "Search folder"
-                text: view.tab.searchQuery || ""
-                onEdited: (text) => {
-                    view.workspace.focusGroup(view.groupId)
-                    view.workspace.setSearch(view.tab.id, text)
-                }
             }
 
             IconButton {

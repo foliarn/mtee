@@ -23,10 +23,13 @@ Item {
 
     objectName: "artistsPane"
 
+    // The title opens the Artists list page (plan 139.4).
     PaneHeader {
         id: header
         width: parent.width
         title: "Artists"
+        titleClickable: true
+        onTitleClicked: pane.workspace.openArtistList()
     }
 
     Rectangle {
@@ -97,6 +100,7 @@ Item {
 
     // The order of the list, on the count line (plan 132.5); the choice is saved with the workspace.
     CycleButton {
+        id: sortChoice
         objectName: "artistSort"
         labelled: true
         anchors.verticalCenter: countLine.verticalCenter
@@ -106,10 +110,29 @@ Item {
             {key: "name", label: "A–Z"},
             {key: "nameDesc", label: "Z–A"},
             {key: "mostTracks", label: "Most tracks"},
-            {key: "fewestTracks", label: "Fewest tracks"}
+            {key: "fewestTracks", label: "Fewest tracks"},
+            {key: "mostPlayed", label: "Most played"},
+            {key: "fewestPlayed", label: "Fewest played"}
         ]
         currentKey: pane.artists ? pane.artists.sortMode : "name"
         onChosen: (key) => pane.artists.setSortMode(key)
+    }
+
+    // "Liked artists only" (plan 139.4): a heart on the count line, left of the sort choice.
+    IconButton {
+        objectName: "artistLikedFilter"
+        anchors.verticalCenter: countLine.verticalCenter
+        anchors.right: sortChoice.left
+        anchors.rightMargin: 2
+        width: 24
+        height: 24
+        icon: pane.artists && pane.artists.likedOnly ? "heart-filled" : "heart"
+        iconSize: 14
+        iconColor: pane.artists && pane.artists.likedOnly ? Theme.secondary : Theme.textMuted
+        hoverColor: pane.artists && pane.artists.likedOnly ? Theme.secondary : Theme.textPrimary
+        hoverBackground: false
+        tip: "Liked artists only"
+        onClicked: pane.artists.setLikedOnly(!pane.artists.likedOnly)
     }
 
     Text {
@@ -163,7 +186,8 @@ Item {
             Text {
                 x: 16
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - 64
+                // A liked artist leaves room for its heart (see likedHeart).
+                width: parent.width - 64 - (artistRow.modelData.liked ? 20 : 0)
                 text: artistRow.modelData.name
                 elide: Text.ElideRight
                 color: artistRow.current ? Theme.textPrimary : Theme.textSecondary
@@ -172,6 +196,7 @@ Item {
             }
 
             Text {
+                id: trackCount
                 anchors.right: parent.right
                 anchors.rightMargin: 16
                 anchors.verticalCenter: parent.verticalCenter
@@ -179,6 +204,19 @@ Item {
                 color: Theme.textMuted
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeSmall
+            }
+
+            // A filled heart after a liked artist's name, left of its track count (plan 139.4).
+            Icon {
+                id: likedHeart
+                objectName: "artistLiked_" + artistRow.modelData.key
+                visible: artistRow.modelData.liked
+                anchors.right: trackCount.left
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                name: "heart-filled"
+                size: 12
+                color: Theme.secondary
             }
 
             MouseArea {
