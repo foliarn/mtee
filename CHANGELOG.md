@@ -6,6 +6,14 @@ All notable changes to MTEE are listed here. The format follows
 ## [Unreleased]
 
 ### Changed
+- MTEE Remote plugin: the server's songs are listed and play as soon as you connect, with no folder
+  to link and no first match first. They appear in the lists and in Explorer > Server, with the
+  server's folders. Disconnect removes them from the lists. The plugin's settings moved from
+  Settings > Remote to its own page (Plugins > MTEE Remote), in four tabs: Connection, Playback,
+  Sync and Backups. Sync is optional and starts from the Sync tab: link a folder, Compare, then
+  Start sync.
+- MTEE Remote server: `GET /api/v1/items` returns `seq`, the newest journal change when the page was
+  read, so a client can read the library and then the journal from that point without a gap.
 - MTEE Remote plugin follows the 0.3.0 interface. Each of its tasks (sync, fetch, backup,
   download, conflict choices) ends with one sentence in the bell instead of a separate message.
   The Remote window shows the connection and what waits in its foot. Settings > Remote uses the
@@ -32,6 +40,8 @@ All notable changes to MTEE are listed here. The format follows
   and code blocks. Images and HTML are left out.
 
 ### Fixed
+- The choice chips of the MTEE Remote settings (Sync mode, streaming quality, backup schedule) work
+  again after the 0.3.0 settings layout: the plugin uses its own row, since the core's row changed.
 - Reading the plugin lists at startup is silent: no balloon and no Tasks entry. A failed list is
   still shown in the Plugins view.
 - The pages of Settings and of a plugin no longer scroll when the page is dragged with the mouse;
