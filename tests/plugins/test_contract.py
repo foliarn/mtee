@@ -226,13 +226,13 @@ def _plugin_history(database: Database, plugin_id: str) -> list[tuple[int, str]]
     return [(int(row[0]), str(row[1])) for row in rows]
 
 
-def surface(ui: PluginUiModel, tab_kinds: list[str]) -> dict[str, Any]:
+def surface(ui: PluginUiModel, tab_kinds: list[str], plugin_id: str) -> dict[str, Any]:
     """Return what the core would draw for the plugins registered in ``ui``.
 
     The keys are the places the interface reads: activity buttons, sections of the Explorer
-    and Playlists sidebars and of each plugin activity, Settings pages, column picker entries,
-    the groups of the Tasks page ("Waiting for you") and the plugin tab kinds among
-    ``tab_kinds``. An empty value means nothing is shown.
+    and Playlists sidebars and of each plugin activity, the Settings pages of ``plugin_id`` (the
+    tabs of its page), column picker entries, the groups of the Tasks page ("Waiting for you")
+    and the plugin tab kinds among ``tab_kinds``. An empty value means nothing is shown.
     """
     activities = ui.property("activities")
     sections = {
@@ -242,7 +242,7 @@ def surface(ui: PluginUiModel, tab_kinds: list[str]) -> dict[str, Any]:
     return {
         "activities": activities,
         "sections": {key: value for key, value in sections.items() if value},
-        "settings pages": ui.property("settingsPages"),
+        "settings pages": ui.settingsPagesFor(plugin_id),
         "columns": ui.property("columnOptions"),
         "waiting groups": ui.property("waitingGroups"),
         "tab kinds": [kind for kind in tab_kinds if ui.is_plugin_kind(kind)],
@@ -414,7 +414,7 @@ def test_its_ui_entries_are_hidden_when_it_is_disabled(
     shown = PluginUiModel()
     shown.register([running])
     assert shown.property("active") is True
-    assert any(shown_value for shown_value in surface(shown, kinds).values())
+    assert any(shown_value for shown_value in surface(shown, kinds, plugin.plugin_id).values())
 
     # Switched off: the next start lists the plugin, imports nothing, and draws nothing.
     harness.manager.unload_all()
@@ -426,7 +426,7 @@ def test_its_ui_entries_are_hidden_when_it_is_disabled(
     hidden = PluginUiModel()
     hidden.register([disabled])
     assert hidden.property("active") is False
-    assert not any(surface(hidden, kinds).values())
+    assert not any(surface(hidden, kinds, plugin.plugin_id).values())
     assert harness.notices == []
 
 

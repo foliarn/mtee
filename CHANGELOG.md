@@ -19,6 +19,27 @@ All notable changes to MTEE are listed here. The format follows
   are hashed three at a time, the connection to the server is kept between requests, and old
   sync records are trimmed once a day. Failed changes can be sent again with Retry in the Remote
   window. The plugin's database gains three indexes (migration 007).
+- The Explorer tree draws songs in the secondary text colour, so they differ from folders.
+- The plugin status (Running, Installed, Failed) is a coloured word in the Plugins list, not a chip.
+- Settings has a title. The plugin marketplace lists moved out of Settings into a Marketplaces tab,
+  opened with "Marketplaces…" in the footer of the Plugins view.
+- The plugin page has one header with its state, then About (the description and the README as
+  Markdown, the facts, Uninstall). A plugin's Settings pages are tabs of its page, after About,
+  while the plugin runs; they are no longer in Settings.
+- The plugin list shows the running plugins first, then the other installed plugins, then the
+  plugins that only a marketplace lists; each group by name.
+- A plugin's README is drawn in MTEE's own style: headings, paragraphs, lists, links, inline code
+  and code blocks. Images and HTML are left out.
+
+### Fixed
+- Reading the plugin lists at startup is silent: no balloon and no Tasks entry. A failed list is
+  still shown in the Plugins view.
+- The pages of Settings and of a plugin no longer scroll when the page is dragged with the mouse;
+  the wheel and the scroll bar still scroll them.
+- Less space above the title of the Settings and plugin pages.
+- The switch and the Install or Update button of a plugin sit beside its name, centred, not at the
+  top right of the header.
+- The underline of the selected Settings tab sits under the first tab's label, not 12 px to its right.
 
 ## [0.3.0] - 2026-11-04 - GUI Update
 

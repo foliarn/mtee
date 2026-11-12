@@ -341,7 +341,35 @@ def test_only_a_running_plugin_contributes(qapp) -> None:
     assert ui.property("active") is False
     assert ui.property("columnOptions") == []
     assert ui.property("activities") == []
-    assert ui.property("settingsPages") == []
+    assert ui.settingsPagesFor("pl") == []
+
+
+def test_a_plugin_has_its_own_settings_pages_in_declaration_order(qapp, tmp_path: Path) -> None:
+    page = tmp_path / "page.qml"
+    page.write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+    running = LoadedPlugin(
+        DiscoveredPlugin("pl", Path("."), Path("."), None),
+        PluginStatus.RUNNING,
+        contributions=(
+            SettingsPage("first", "First", page),
+            SettingsPage("second", "Second", page),
+        ),
+    )
+    other = LoadedPlugin(
+        DiscoveredPlugin("q", Path("."), Path("."), None),
+        PluginStatus.RUNNING,
+        contributions=(SettingsPage("only", "Only", page),),
+    )
+    ui = PluginUiModel()
+    ui.register([running, other])
+
+    assert [item["key"] for item in ui.settingsPagesFor("pl")] == [
+        "plugin:pl.first",
+        "plugin:pl.second",
+    ]
+    assert [item["label"] for item in ui.settingsPagesFor("pl")] == ["First", "Second"]
+    assert ui.settingsPagesFor("q") == [{"key": "plugin:q.only", "label": "Only"}]
+    assert ui.settingsPagesFor("missing") == []
 
 
 def test_track_actions_are_grouped_and_filtered_by_the_selected_rows(qapp) -> None:

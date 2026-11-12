@@ -40,6 +40,7 @@ Rectangle {
             : tab.kind === "artists" || tab.kind === "artist" ? "artists"
             : tab.kind === "profile" ? "profile"
             : tab.kind === "settings" ? "settings"
+            : tab.kind === "marketplaces" ? "plugins"
             : tab.kind === "plugin" ? "plugins"
             : tab.icon || "settings"
     }

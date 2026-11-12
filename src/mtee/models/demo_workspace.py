@@ -32,7 +32,7 @@ from mtee.plugins.registry import plugin_ui_enabled
 __all__ = ["ACTIVITIES", "EDITABLE_FIELDS", "DemoWorkspace", "format_duration"]
 
 ACTIVITIES = ("explorer", "playlists", "artists", "plugins")
-TAB_KINDS = ("folder", "playlist", "settings", "profile", "tasks", "plugin")
+TAB_KINDS = ("folder", "playlist", "settings", "profile", "tasks", "plugin", "marketplaces")
 SORT_KEYS = ("index", "title", "album", "genre", "bpm", "key", "duration")
 REPEAT_MODES = ("off", "all", "one")
 
@@ -213,7 +213,12 @@ class DemoWorkspace(QObject):
             return str(playlist["name"]) if playlist else ref
         if kind == "plugin":
             return str(self._ensure_tab(tab_id).get("title", ref))
-        return {"convert": "Convert", "tasks": "Tasks", "profile": "Profile"}.get(kind, "Settings")
+        return {
+            "convert": "Convert",
+            "tasks": "Tasks",
+            "profile": "Profile",
+            "marketplaces": "Marketplaces",
+        }.get(kind, "Settings")
 
     def _visible_order(self, source: str) -> list[str]:
         """Order of ``source`` as its tab currently shows it."""
@@ -1094,6 +1099,11 @@ class DemoWorkspace(QObject):
     @Slot()
     def openSettings(self) -> None:
         self._open_tab("settings:")
+        self.layoutChanged.emit()
+
+    @Slot()
+    def openMarketplaces(self) -> None:
+        self._open_tab("marketplaces:")
         self.layoutChanged.emit()
 
     @Slot()

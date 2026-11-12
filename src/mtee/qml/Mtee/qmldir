@@ -41,3 +41,6 @@ InfoRow 1.0 ../components/InfoRow.qml
 NoticeCard 1.0 ../components/NoticeCard.qml
 CodeBadge 1.0 ../components/CodeBadge.qml
 DangerButton 1.0 ../components/DangerButton.qml
+SettingsLayout 1.0 ../components/SettingsLayout.qml
+ChoiceRow 1.0 ../components/ChoiceRow.qml
+ValueRow 1.0 ../components/ValueRow.qml

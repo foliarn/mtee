@@ -85,8 +85,7 @@ class FakePluginsView(QObject):
         """The one list, built as the real view builds it (plan 132.6)."""
         installed = [dict(row) for row in self._installed if self._matches(row)]
         market = [dict(row) for row in self._marketplace if self._matches(row)]
-        listed = {str(row["id"]) for row in self._marketplace}
-        return plugin_list_rows(installed, market, listed)
+        return plugin_list_rows(installed, market)
 
     @Property(list, notify=changed)
     def marketplace(self) -> list[dict[str, Any]]:

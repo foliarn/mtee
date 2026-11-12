@@ -140,11 +140,12 @@ def test_each_plugin_is_listed_once_in_the_order_of_the_one_list(demo: DemoConte
     window = demo.window
     # Convert is installed and also listed by the Marketplace: one row, the installed one.
     assert find_item(window, "pluginsMarket_convert@foliarn/mtee-plugins") is None
+    # Running first (Spotify), then the other installed plugins by name, then the marketplace only.
     names = [
+        "pluginsInstalled_spotify",
         "pluginsInstalled_convert",
         "pluginsInstalled_genre_manager",
         "pluginsInstalled_sample",
-        "pluginsInstalled_spotify",
         "pluginsMarket_artist_manager@foliarn/mtee-plugins",
         "pluginsMarket_loudness_report@foliarn/mtee-plugins",
     ]
@@ -186,15 +187,15 @@ def test_a_row_opens_the_plugin_tab(demo: DemoContext) -> None:
     click(window, cast(QQuickItem, find_item(window, "pluginsInstalled_spotify")))
     assert active_tab(demo.workspace) == "plugin:spotify"
     assert text_of(window, "pluginDetailTitle") == "Spotify"
-    assert "version 1.0.0" in text_of(window, "pluginDetailByline")
+    assert "1.0.0" in text_of(window, "pluginDetailByline")
 
 
 def test_the_detail_has_the_switch_and_the_uninstall(demo: DemoContext) -> None:
     window = demo.window
     demo.view.openDetail("spotify")
     pump()
-    assert visible(window, "toggle_pluginDetailSwitch")
-    uninstall = find_item(window, "action_pluginDetailUninstall")
+    assert visible(window, "pluginSwitch")
+    uninstall = find_item(window, "pluginUninstall")
     assert uninstall is not None and uninstall.isVisible()
     assert uninstall.property("text") == "Uninstall"
     assert "The plugin goes to the Recycle Bin. Its data stays." in visible_texts(window)
@@ -204,21 +205,20 @@ def test_the_switch_saves_through_the_view(demo: DemoContext) -> None:
     window = demo.window
     demo.view.openDetail("spotify")
     pump()
-    click(window, cast(QQuickItem, find_item(window, "toggle_pluginDetailSwitch")))
+    click(window, cast(QQuickItem, find_item(window, "pluginSwitch")))
     assert ("setEnabled", "spotify", False) in demo.view.calls
 
 
 def test_uninstall_has_no_prompt_and_the_detail_says_so(demo: DemoContext) -> None:
     window = demo.window
     click(window, cast(QQuickItem, find_item(window, "pluginsInstalled_spotify")))
-    button = cast(QQuickItem, find_item(window, "action_pluginDetailUninstall"))
+    button = cast(QQuickItem, find_item(window, "pluginUninstall"))
     scroll_to_end_of_page(button)
     click(window, button)
     assert ("uninstall", "spotify") in demo.view.calls
-    assert visible(window, "pluginDetailGone")
-    assert text_of(window, "pluginDetailGone") == (
-        "This plugin was uninstalled. Restart MTEE to finish."
-    )
+    assert visible(window, "pluginRestart")
+    assert text_of(window, "pluginRestart") == "Restart MTEE to finish."
+    assert text_of(window, "pluginStatusWord") == "Uninstalled"
 
 
 def test_a_marketplace_plugin_offers_install(demo: DemoContext) -> None:
@@ -228,9 +228,9 @@ def test_a_marketplace_plugin_offers_install(demo: DemoContext) -> None:
         cast(QQuickItem, find_item(window, "pluginsMarket_artist_manager@foliarn/mtee-plugins")),
     )
     assert active_tab(demo.workspace) == "plugin:artist_manager@foliarn/mtee-plugins"
-    action = find_item(window, "action_pluginDetailAction")
+    action = find_item(window, "pluginAction")
     assert action is not None and action.property("text") == "Install"
-    assert not visible(window, "pluginDetailSwitch")
+    assert not visible(window, "pluginSwitch")
     click(window, action)
     assert ("install", "artist_manager@foliarn/mtee-plugins") in demo.view.calls
 
@@ -238,7 +238,7 @@ def test_a_marketplace_plugin_offers_install(demo: DemoContext) -> None:
 def test_an_installed_plugin_with_a_newer_version_offers_the_update(demo: DemoContext) -> None:
     window = demo.window
     click(window, cast(QQuickItem, find_item(window, "pluginsInstalled_convert")))
-    action = find_item(window, "action_pluginDetailAction")
+    action = find_item(window, "pluginAction")
     assert action is not None and action.property("text") == "Update to 1.2.0"
     click(window, action)
     assert ("update", "convert@foliarn/mtee-plugins") in demo.view.calls
@@ -315,6 +315,14 @@ def test_the_restart_button_calls_the_view(demo: DemoContext) -> None:
     window = demo.window
     click(window, cast(QQuickItem, find_item(window, "pluginsRestartNow")))
     assert ("restartNow",) in demo.view.calls
+
+
+def test_the_marketplaces_link_opens_the_marketplaces_tab(demo: DemoContext) -> None:
+    window = demo.window
+    click(window, cast(QQuickItem, find_item(window, "pluginsOpenMarketplaces")))
+    assert "marketplaces" in active_tab(demo.workspace)
+    assert find_item(window, "marketplacesSettings") is not None
+    assert visible(window, "marketplaceAddress")
 
 
 def test_the_pane_refreshes_the_plugin_list_after_an_uninstall(demo: DemoContext) -> None:

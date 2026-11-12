@@ -175,7 +175,6 @@ SETTINGS_PAGES = (
     "analysis",
     "shortcuts",
     "privacy",
-    "plugins",
     "about",
 )
 # The Profile page is a tab opened from the activity bar, not an activity of the sidebar.
@@ -454,7 +453,8 @@ class WorkspaceModel(QObject):
 
     @Slot(str, result=str)
     def settingsPageForGroup(self, group_id: str) -> str:
-        if group_id in self._groups:
+        # A key that is no longer a core page (a plugin page, or a stale key) opens General.
+        if group_id in self._groups and self._settings_pages[group_id] in SETTINGS_PAGES:
             return self._settings_pages[group_id]
         return "general"
 
@@ -563,8 +563,8 @@ class WorkspaceModel(QObject):
         self.setSettingsPageForGroup(self._active_group, page)
 
     def _settings_page_known(self, page: str) -> bool:
-        """The core pages and the pages of running plugins."""
-        return page in SETTINGS_PAGES or self._plugin_ui.has_settings_page(page)
+        """The core pages. The pages of the plugins are on the page of each plugin (plan 138)."""
+        return page in SETTINGS_PAGES
 
     @Slot(str, str)
     def setSettingsPageForGroup(self, group_id: str, page: str) -> None:
@@ -2961,6 +2961,16 @@ class WorkspaceModel(QObject):
         self._cancel_explorer_track_action()
         self._capture_navigation()
         self._open_special_tab("settings:", "Settings")
+        self._record_navigation()
+        self.layoutChanged.emit()
+        self._persist()
+
+    @Slot()
+    def openMarketplaces(self) -> None:
+        """Open the Marketplaces tab, from the Plugins view; one tab, focused when it is open."""
+        self._cancel_explorer_track_action()
+        self._capture_navigation()
+        self._open_special_tab("marketplaces:", "Marketplaces")
         self._record_navigation()
         self.layoutChanged.emit()
         self._persist()

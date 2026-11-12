@@ -120,6 +120,7 @@ WindowSurface {
         sourceComponent: group.activeTab === null ? emptyComponent
             : group.activeTab.kind === "convert" ? convertComponent
             : group.activeTab.kind === "settings" ? settingsComponent
+            : group.activeTab.kind === "marketplaces" ? marketplacesComponent
             : group.activeTab.kind === "profile" ? profileComponent
             : group.activeTab.kind === "tasks" ? tasksComponent
             : group.activeTab.kind === "artists" ? artistCatalogComponent
@@ -221,6 +222,15 @@ WindowSurface {
         SettingsView {
             workspace: group.workspace
             groupId: group.groupId
+            bottomInset: group.bottomInset
+        }
+    }
+
+    // The marketplace list, opened from the Plugins view (tab kind "marketplaces").
+    Component {
+        id: marketplacesComponent
+        MarketplacesPane {
+            workspace: group.workspace
             bottomInset: group.bottomInset
         }
     }
