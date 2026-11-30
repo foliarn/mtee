@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from mtee.domain.artist_index import (
     MODE_ONE_ARTIST,
@@ -36,6 +36,9 @@ __all__ = ["COVER_LIMIT", "ArtistIndexService"]
 
 # The covers of an artist without a picture: the first distinct track covers, in album order.
 COVER_LIMIT = 4
+# A scan reports many library changes in a row; the refreshes that arrive within this time of a
+# build request are folded into one more build.
+REFRESH_SETTLE_MS = 400
 
 
 class ArtistIndexService(QObject):
@@ -76,6 +79,11 @@ class ArtistIndexService(QObject):
         self._play_counts: dict[str, int] = {}
         self._plays_generation = 0
         self._covers: dict[str, list[str]] = {}
+        self._settle = QTimer(self)
+        self._settle.setSingleShot(True)
+        self._settle.setInterval(REFRESH_SETTLE_MS)
+        self._settle.timeout.connect(self._on_settled)
+        self._refresh_waiting = False
         self._built.connect(self._on_built)
         self._playsRead.connect(self._on_plays_read)
         self._coversRead.connect(self._on_covers_read)
@@ -104,6 +112,19 @@ class ArtistIndexService(QObject):
         # another build, forever.
         if self._submitting:
             return
+        if self._settle.isActive():
+            self._refresh_waiting = True
+            return
+        self._settle.start()
+        self._request_build()
+
+    def _on_settled(self) -> None:
+        if self._refresh_waiting:
+            self._refresh_waiting = False
+            self._settle.start()
+            self._request_build()
+
+    def _request_build(self) -> None:
         self._generation += 1
         if not self._running:
             self._start()
@@ -195,7 +216,7 @@ class ArtistIndexService(QObject):
         library = self._library
 
         def read(_context: JobContext) -> None:
-            rows = {str(row["id"]): row for row in library.tracks_by_ids(track_ids)}
+            rows = {str(row["id"]): row for row in library.cover_sort_rows(track_ids)}
             covers: dict[str, list[str]] = {}
             for key, ids in index.tracks_by_artist.items():
                 ordered = sorted(

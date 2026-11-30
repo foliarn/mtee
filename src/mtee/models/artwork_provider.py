@@ -21,7 +21,7 @@ __all__ = ["ARTWORK_CACHE_LIMIT", "ARTWORK_PROVIDER_ID", "ArtworkProvider"]
 _LOGGER = logging.getLogger(__name__)
 
 ARTWORK_PROVIDER_ID = "artwork"
-ARTWORK_CACHE_LIMIT = 128 * 1024 * 1024
+ARTWORK_CACHE_LIMIT = 32 * 1024 * 1024
 
 
 class ArtworkProvider(QQuickImageProvider):

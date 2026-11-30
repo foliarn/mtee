@@ -10,7 +10,7 @@ Rectangle {
     property string source: ""
     readonly property int pixelSize: {
         const physical = Math.max(width, height) * Screen.devicePixelRatio
-        const tiers = [64, 96, 128, 192, 256, 384, 512, 768, 1024]
+        const tiers = [64, 128, 256, 512, 1024]
         for (const tier of tiers) {
             if (tier >= physical)
                 return tier

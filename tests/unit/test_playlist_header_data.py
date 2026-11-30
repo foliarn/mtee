@@ -60,3 +60,32 @@ def test_details_carry_the_track_count_and_the_meta_text(qapp, qtbot, tmp_path: 
     assert model.details(LIKED_PLAYLIST_ID)["metaText"] == "0 tracks"
     jobs.shutdown(1_000)
     database.close()
+
+
+def test_refreshes_asked_in_a_row_read_the_playlists_twice_at_most(
+    qapp, qtbot, tmp_path: Path
+) -> None:
+    database = Database(tmp_path / "playlists.sqlite3")
+    database.migrate()
+    library = LibraryRepository(database)
+    repository = PlaylistsRepository(database)
+    identity = repository.create("Night drive")
+    jobs = JobService(qapp, max_thread_count=1)
+    model = PlaylistsModel(
+        PlaylistService(repository, library), SettingsRepository(database), jobs, tmp_path
+    )
+    reads: list[int] = []
+    original = model._snapshot
+    model._snapshot = lambda: (reads.append(1), original())[1]  # type: ignore[method-assign]
+
+    for _ in range(8):
+        model.refresh()
+    qtbot.waitUntil(lambda: bool(model.details(identity)), timeout=5_000)
+    qtbot.wait(300)
+
+    assert 1 <= len(reads) <= 2
+    before = len(reads)
+    model.refresh()
+    qtbot.waitUntil(lambda: len(reads) == before + 1, timeout=5_000)
+    jobs.shutdown(1_000)
+    database.close()

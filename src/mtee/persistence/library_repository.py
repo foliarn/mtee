@@ -815,6 +815,38 @@ class LibraryRepository:
             found.update(self.source_tracks_by_ids(missing))
         return [found[identity] for identity in wanted if identity in found]
 
+    def cover_sort_rows(self, track_ids: Sequence[str]) -> list[dict[str, Any]]:
+        """Return the few fields that order and show the covers of these tracks, one per track.
+
+        ``id``, ``title``, ``album``, ``trackNumber`` and ``coverUrl`` as ``tracks_by_ids`` gives
+        them, without building the whole row. A track without a file keeps its full row.
+        """
+        wanted = list(dict.fromkeys(str(value) for value in track_ids))
+        found: dict[str, dict[str, Any]] = {}
+        connection = self._database.connection()
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" * len(chunk))
+            rows = connection.execute(
+                "SELECT track_id,path,generation,metadata_json FROM track_locations "
+                f"WHERE track_id IN ({marks})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                identity = str(row["track_id"])
+                values = MetadataSnapshot.from_dict(json.loads(str(row["metadata_json"])))
+                found[identity] = {
+                    "id": identity,
+                    "title": _first(values.title) or Path(str(row["path"])).stem,
+                    "album": _first(values.album),
+                    "trackNumber": _first(values.track_number),
+                    "coverUrl": f"image://artwork/{identity}/{int(row['generation'])}",
+                }
+        missing = [identity for identity in wanted if identity not in found]
+        if missing:
+            found.update(self.source_tracks_by_ids(missing))
+        return [found[identity] for identity in wanted if identity in found]
+
     def track_ids_in_tree(self, root_id: str, relative_folder: str) -> list[str]:
         """Return every readable track of a folder and of all its sub-folders."""
         prefix = relative_folder.strip("/")

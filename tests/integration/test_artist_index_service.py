@@ -273,3 +273,34 @@ def _wait_rows(qapp, model, expected: int) -> None:
         QCoreApplication.processEvents()
         QTest.qWait(5)
     assert model.count == expected
+
+
+def test_cover_sort_rows_give_what_the_covers_need(library_setup) -> None:
+    _database, library, _music = library_setup
+    ids = [
+        str(row["id"])
+        for row in library.tracks_by_ids(library.track_ids_in_tree(library.roots()[0]["id"], ""))
+    ]
+    full = {str(row["id"]): row for row in library.tracks_by_ids(ids)}
+    light = library.cover_sort_rows([*ids, "unknown"])
+    assert [row["id"] for row in light] == ids
+    for row in light:
+        original = full[row["id"]]
+        for field in ("title", "album", "trackNumber", "coverUrl"):
+            assert row[field] == original[field]
+
+
+def test_refreshes_during_a_scan_fold_into_one_more_build(qapp, library_setup) -> None:
+    database, library, _music = library_setup
+    builds: list[int] = []
+    original = library.artist_credit_rows
+    library.artist_credit_rows = lambda: (builds.append(1), original())[1]
+    _jobs, service = _service(qapp, database, library)
+    for _ in range(10):
+        service.refresh()
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        QTest.qWait(10)
+    assert len(builds) == 2
+    assert service.artists()

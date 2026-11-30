@@ -87,6 +87,7 @@ class PlaylistsModel(QObject):
         self._import_manifest: dict[str, Any] = {}
         self._pending_imports: list[dict[str, Any]] = []
         self._import_committing = False
+        self._refresh_queued = False
         self._pending: deque[tuple[Callable[[JobContext], None], str, bool]] = deque()
         self._current_job = ""
         self.jobs.jobUpdated.connect(self._on_job_updated)
@@ -337,7 +338,15 @@ class PlaylistsModel(QObject):
 
     @Slot()
     def refresh(self) -> None:
-        self.run(lambda _context: None)
+        # A refresh still waiting in the queue will read the state when it runs: ask for one only.
+        if self._refresh_queued:
+            return
+        self._refresh_queued = True
+
+        def reread(_context: JobContext) -> None:
+            self._refresh_queued = False
+
+        self.run(reread)
 
     @Slot(object, object, object)
     def _receive(self, state: object, result: object, error: object) -> None:
