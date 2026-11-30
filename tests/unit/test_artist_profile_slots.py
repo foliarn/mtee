@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QCoreApplication, QUrl
 
 from mtee.models.workspace_model import WorkspaceModel
 from mtee.persistence.artist_profile_repository import ArtistProfileRepository
@@ -47,12 +47,18 @@ def database(tmp_path: Path) -> Iterator[Database]:
 
 
 def _workspace(database: Database, jobs: JobService, profiles: ArtistProfileService | None):
-    return WorkspaceModel(
+    workspace = WorkspaceModel(
         library=LibraryRepository(database),
         session=WorkspaceRepository(database),
         jobs=jobs,
         artist_profiles=profiles,
     )
+    # The model starts a job at once (the library folders). Its result is delivered now, while
+    # this test still owns the model; otherwise it arrives during the next test's setup, which
+    # aborted the process at random (about 1 run in 13 before this change).
+    assert jobs.wait_for_done(5_000)
+    QCoreApplication.processEvents()
+    return workspace
 
 
 def _profiles(database: Database, data_dir: Path) -> ArtistProfileService:
