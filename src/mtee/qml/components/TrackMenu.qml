@@ -45,6 +45,11 @@ ActionMenu {
         return localIds([trackId])[0] || ""
     }
 
+    // A source track of a plugin has no file on this computer: the file actions are not offered.
+    function hasFile(id) {
+        return typeof workspace.trackHasFile !== "function" || workspace.trackHasFile(id)
+    }
+
     // The selection when the clicked track is part of it, else the clicked track.
     function targetIds() {
         return trackIds.indexOf(trackId) >= 0 ? trackIds : [trackId]
@@ -79,7 +84,11 @@ ActionMenu {
     function buildGroups() {
         const available = rowAvailable
         const local = available ? localId() : ""
-        const withFile = available && local.length > 0
+        const withFile = available && local.length > 0 && hasFile(local)
+        // A server song can be renamed when its plugin renames it on the server.
+        const withRename = available && local.length > 0
+            && (typeof workspace.canRenameTrack !== "function" ? hasFile(local)
+                : workspace.canRenameTrack(local))
         const artistItems = artists.length === 1
             ? [{ "id": "artist:" + artists[0].id, "label": "Go to artist" }]
             : artists.length > 1
@@ -100,7 +109,7 @@ ActionMenu {
                 && typeof workspace.playlistModel !== "undefined" }
         ] })
         groups.push({ "id": "go", "items": artistItems.concat([
-            { "id": "showInFolder", "label": "Show in folder", "visible": available && !hideFolder }
+            { "id": "showInFolder", "label": "Show in folder", "visible": withFile && !hideFolder }
         ]) })
         groups.push({ "id": "tools", "items": [
             { "id": "analyze", "label": "Analyze", "objectName": "analyzeAction", "visible": available },
@@ -111,7 +120,7 @@ ActionMenu {
             groups.push(group)
         groups.push({ "id": "file", "items": [
             { "id": "openInExplorer", "label": "Open in Windows Explorer", "visible": withFile },
-            { "id": "renameFile", "label": "Rename file…", "visible": withFile,
+            { "id": "renameFile", "label": "Rename file…", "visible": withRename,
               "enabled": targetIds().length === 1 && typeof workspace.requestRenameFile === "function" },
             { "id": "deleteFile", "label": "Delete file…", "hint": "Del", "danger": true,
               "visible": withFile, "enabled": typeof workspace.trashModel !== "undefined" }
@@ -150,10 +159,15 @@ ActionMenu {
         } else if (actionId === "analyze") {
             workspace.analyzeTracks(localIds(targets), false)
         } else if (actionId === "editInfo") {
-            if (listKind === "list" || listKind === "explorer")
-                workspace.openToolWindow("info")
-            else
+            if (listKind === "explorer" || listKind === "queue" || listKind === "history"
+                    || listKind === "playing") {
                 workspace.revealTrackForEdit(trackId, source)
+            } else {
+                // A list (folder, playlist, plugin tab): the clicked track is the one the Info tab shows.
+                if (targets.length === 1)
+                    workspace.selectTrack(trackId, "single", [])
+                workspace.showRightPanel("info")
+            }
         } else if (actionId === "convert") {
             if (listKind === "list") {
                 workspace.addSelectionToConvert()

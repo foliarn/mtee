@@ -25,6 +25,7 @@ from mtee.domain.metadata_edit import (
     serialize_artists,
 )
 from mtee.domain.musical_key import format_key
+from mtee.domain.source_tracks import SourceTrack
 from mtee.domain.tag_values import validate_field
 from mtee.domain.tracks import SourceRevision
 from mtee.models.player_model import PlayerModel
@@ -33,6 +34,7 @@ from mtee.persistence.library_repository import LibraryRepository, TrackSource
 from mtee.services.artist_credit_rules import ArtistCreditRules, NoArtistCreditRules
 from mtee.services.jobs import JobCancelledError, JobContext, JobId, JobService, UnknownJobError
 from mtee.services.metadata_writer import MetadataEditService
+from mtee.services.track_sources import SourceTagAccess
 
 __all__ = ["MetadataEditorModel"]
 
@@ -65,7 +67,8 @@ _FIELD_ATTRIBUTES = {
 @dataclass(frozen=True, slots=True)
 class _EditTarget:
     track_id: str
-    revision: SourceRevision
+    # None for a track that a plugin provides (no file): its tags go through the plugin.
+    revision: SourceRevision | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +125,7 @@ class MetadataEditorModel(QObject):
         self._values_requested = False
         self._library = library
         self._writer = writer
+        self._source_tags: SourceTagAccess | None = None
         self._analysis = analysis
         self._analysis_settings = analysis_settings
         self._jobs = jobs
@@ -158,6 +162,17 @@ class MetadataEditorModel(QObject):
         if player is not None:
             player.trackAccessReleased.connect(self._on_track_access_released)
 
+    def attach_source_tags(self, tags: SourceTagAccess) -> None:
+        """Let the tags of plugin tracks whose plugin offers ``write_tags`` be edited."""
+        self._source_tags = tags
+
+    def _writable_source(self, track_id: str) -> tuple[str, str] | None:
+        """Return ``(plugin_id, source_key)`` of a plugin track whose plugin can write its tags."""
+        origin = self._library.source_origin(track_id)
+        if origin is None or self._source_tags is None:
+            return None
+        return origin if self._source_tags.supports_write_tags(origin[0]) else None
+
     @Property(str, notify=changed)
     def saveState(self) -> str:
         return self._save_state
@@ -186,6 +201,15 @@ class MetadataEditorModel(QObject):
         selected = tuple(self._selected_ids())
         sources = [self._library.source_record(track_id) for track_id in selected]
         sources = [source for source in sources if source is not None]
+        if not sources:
+            provided = [
+                (track_id, record)
+                for track_id in dict.fromkeys(selected)
+                if (record := self._library.source_track(track_id)) is not None
+            ]
+            if provided:
+                editable = all(self._writable_source(track_id) for track_id, _ in provided)
+                return self._fields_for_provided(provided, editable=editable)
         return self._fields_for_sources(sources, selected)
 
     @Slot(str, result=list)
@@ -362,6 +386,67 @@ class MetadataEditorModel(QObject):
             )
         return fields
 
+    def _fields_for_provided(
+        self, provided: list[tuple[str, SourceTrack]], *, editable: bool = False
+    ) -> list[dict[str, Any]]:
+        """The tags of tracks a plugin provides: their stored values.
+
+        The file of such a track is not on this computer. When the plugin offers ``write_tags``
+        (``editable``) the fields take staged values like a file's; ``artist`` stays read only
+        for now. Otherwise every field is locked with the name of the plugin that provides it.
+        """
+        calculated = (
+            self._analysis.get_many(track_id for track_id, _record in provided)
+            if self._analysis is not None
+            else {}
+        )
+        reason = f"Provided by {self._library.source_provider(provided[0][0])}"
+        selected = tuple(track_id for track_id, _record in provided)
+        staged_fields = self._staged.get(selected, {})
+        fields: list[dict[str, Any]] = []
+        for field in EDITABLE_METADATA_FIELDS:
+            values = [
+                self._displayed_values(field, track_id, record.snapshot(), calculated)
+                for track_id, record in provided
+            ]
+            normalized = [" / ".join(value) for value in values]
+            mixed = len(set(normalized)) > 1
+            value = "" if mixed else normalized[0]
+            if not editable or field == "artist":
+                fields.append(
+                    {
+                        "key": field,
+                        "label": _FIELD_LABELS[field],
+                        "value": value,
+                        "original": value,
+                        "mixed": mixed,
+                        "editable": False,
+                        "reason": reason
+                        if not editable
+                        else "Artists of a server track cannot be changed here yet.",
+                        "dirty": False,
+                        "error": "",
+                    }
+                )
+                continue
+            staged = staged_fields.get(field)
+            if staged is not None:
+                value = staged["text"]
+            fields.append(
+                {
+                    "key": field,
+                    "label": _FIELD_LABELS[field],
+                    "value": value,
+                    "original": value,
+                    "mixed": mixed and staged is None,
+                    "editable": True,
+                    "reason": "",
+                    "dirty": staged is not None,
+                    "error": staged["error"] if staged is not None else "",
+                }
+            )
+        return fields
+
     def _displayed_values(
         self,
         field: str,
@@ -426,6 +511,27 @@ class MetadataEditorModel(QObject):
     def _original_text(self, field: str, selection: tuple[str, ...]) -> tuple[str, bool]:
         """Return the shown value of a field and whether the selection disagrees on it."""
         sources = self._selected_sources(selection)
+        if not sources:
+            provided = [
+                (track_id, record)
+                for track_id in selection
+                if (record := self._library.source_track(track_id)) is not None
+            ]
+            if provided:
+                calculated = (
+                    self._analysis.get_many(track_id for track_id, _record in provided)
+                    if self._analysis is not None
+                    else {}
+                )
+                texts = {
+                    " / ".join(
+                        self._displayed_values(field, track_id, record.snapshot(), calculated)
+                    )
+                    for track_id, record in provided
+                }
+                if len(texts) > 1:
+                    return "", True
+                return (next(iter(texts)) if texts else ""), False
         calculated = (
             self._analysis.get_many(source.track_id for source in sources)
             if self._analysis is not None
@@ -715,6 +821,8 @@ class MetadataEditorModel(QObject):
             source = self._library.source_record(track_id)
             if source is not None:
                 targets.append(_EditTarget(track_id, source.revision))
+            elif self._writable_source(track_id) is not None:
+                targets.append(_EditTarget(track_id, None))
         self._edit_targets[context_key] = tuple(targets)
 
     @Slot(str, str, bool)
@@ -897,6 +1005,21 @@ class MetadataEditorModel(QObject):
     def undoSave(self) -> None:
         self.undo_save()
 
+    def _save_source(self, track_id: str, patch: MetadataPatch) -> MetadataEditResult:
+        """Write the patch into the tags of a plugin track through its plugin (job thread).
+
+        No undo is kept for it. A refusal of the plugin is a ``failed`` result with its sentence,
+        and the tags stay as they were.
+        """
+        origin = self._writable_source(track_id)
+        if origin is None or self._source_tags is None:
+            return MetadataEditResult(track_id, "unsupported", "This track cannot be edited.")
+        try:
+            self._source_tags.write_tags(origin[0], origin[1], patch.as_dict())
+        except Exception as error:
+            return MetadataEditResult(track_id, "failed", str(error))
+        return MetadataEditResult(track_id, "saved")
+
     def _start_next(self) -> None:
         if self._active is not None or not self._pending:
             return
@@ -938,12 +1061,15 @@ class MetadataEditorModel(QObject):
                         patch = MetadataPatch.one(batch.field, batch.value)
                         names = None
                         edited = {batch.field}
-                    saved = self._writer.save(
-                        target.track_id,
-                        target.revision,
-                        patch,
-                        batch.draft_id,
-                    )
+                    if target.revision is None:
+                        saved = self._save_source(target.track_id, patch)
+                    else:
+                        saved = self._writer.save(
+                            target.track_id,
+                            target.revision,
+                            patch,
+                            batch.draft_id,
+                        )
                     results.append(saved)
                     if saved.status == "saved" and self._analysis is not None:
                         for field in sorted(edited & {"bpm", "key"}):

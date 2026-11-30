@@ -17,10 +17,12 @@ from mtee.plugins.api import (
     Contribution,
     DeleteChoices,
     LibraryScanned,
+    LibraryTracks,
     PaneAction,
     PlaylistMeta,
     PluginActivity,
     PluginDialog,
+    ProfileSection,
     SettingsPage,
     SidebarSection,
     StartupTask,
@@ -82,6 +84,11 @@ def check_contributions(plugin_id: str, contributions: Sequence[Contribution]) -
     for page in pages:
         _check_page(page)
     _unique("settings page", [item.page_id for item in pages])
+    profile_sections = [item for item in contributions if isinstance(item, ProfileSection)]
+    if len(profile_sections) > 1:
+        raise ValueError("A plugin declares at most one profile section.")
+    for section in profile_sections:
+        _check_profile_section(section)
     tasks = [item for item in contributions if isinstance(item, StartupTask)]
     for task in tasks:
         _need_identifier("startup task", task.task_id)
@@ -111,6 +118,12 @@ def check_contributions(plugin_id: str, contributions: Sequence[Contribution]) -
         _need_callable("track source", "open", source.open)
         if source.cover is not None:
             _need_callable("track source", "cover", source.cover)
+        if source.open_seekable is not None:
+            _need_callable("track source", "open_seekable", source.open_seekable)
+        if source.write_tags is not None:
+            _need_callable("track source", "write_tags", source.write_tags)
+        if source.rename is not None:
+            _need_callable("track source", "rename", source.rename)
     delete_choices = [item for item in contributions if isinstance(item, DeleteChoices)]
     for choices in delete_choices:
         _need_callable("delete choices", "offer", choices.offer)
@@ -194,6 +207,8 @@ def _check_tab_kind(plugin_id: str, kind: TabKind) -> None:
     if isinstance(kind.content, Path):
         if not kind.content.is_file():
             raise ValueError(f"The QML file of tab kind {kind.kind} does not exist: {kind.content}")
+    elif isinstance(kind.content, LibraryTracks):
+        _need_callable("tab kind", kind.kind, kind.content.track_ids)
     else:
         _need_callable("tab kind", kind.kind, kind.content)
 
@@ -230,6 +245,13 @@ def _check_page(page: SettingsPage) -> None:
     _need_text("settings page", page.page_id, page.label, "label")
     if not page.content.is_file():
         raise ValueError(f"The QML file of settings page {page.page_id} does not exist.")
+
+
+def _check_profile_section(section: ProfileSection) -> None:
+    _need_identifier("profile section", section.section_id)
+    _need_text("profile section", section.section_id, section.title, "title")
+    if not section.content.is_file():
+        raise ValueError(f"The QML file of profile section {section.section_id} does not exist.")
 
 
 def _check_dialog(dialog: PluginDialog) -> None:

@@ -62,6 +62,10 @@ FocusScope {
     // The kind that decides which plugin columns start visible.
     readonly property string columnKind: isPluginList ? tab.kind : "playlist"
     readonly property bool isArtist: tab.kind === "artist" && modelBacked
+    // A LibraryTracks tab of a plugin has the folder view; its TabKind.header, when given, is the heading.
+    readonly property bool isLibraryList: modelBacked && pluginUi !== null && pluginUi.isLibraryList(tab.kind)
+    readonly property var libraryHeader: isLibraryList && pluginUi.hasTabHeader(tab.kind)
+        ? pluginUi.tabHeader(tab.kind, tab.ref, pluginUi.revision) : null
     // The plugin's name on the right of its column: its title, with " plugin" added unless the
     // title already ends with the word "plugin" ("Sample plugin", not "Sample plugin plugin").
     function pluginHint(title) {
@@ -560,7 +564,8 @@ FocusScope {
             spacing: 2
 
             SectionLabel {
-                text: view.tab.kind === "playlist" ? "Playlist" : "Folder"
+                text: view.libraryHeader !== null ? view.libraryHeader.kindLabel
+                    : view.tab.kind === "playlist" ? "Playlist" : "Folder"
             }
 
             Row {
@@ -568,7 +573,7 @@ FocusScope {
 
                 Text {
                     id: name
-                    text: view.tab.title
+                    text: view.libraryHeader !== null ? view.libraryHeader.name : view.tab.title
                     color: Theme.textPrimary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSizeHeading
@@ -577,7 +582,8 @@ FocusScope {
 
                 Text {
                     anchors.baseline: name.baseline
-                    text: view.workspace.tabSummary(view.tab.kind, view.tab.ref, view.workspace.revision)
+                    text: (view.libraryHeader !== null ? view.libraryHeader.metaText
+                        : view.workspace.tabSummary(view.tab.kind, view.tab.ref, view.workspace.revision))
                         + (view.hiddenCount > 0 ? " · " + view.hiddenCount + " hidden" : "")
                     color: Theme.textSecondary
                     font.family: Theme.fontFamily
@@ -680,7 +686,7 @@ FocusScope {
 
             Instantiator {
                 // The core columns, then the columns of plugins with the plugin's name on the right.
-                model: view.workspace.columnOptions
+                model: (view.workspace.columnOptions || [])
                     .filter(o => !view.isPlaylist || view.playlistOptions.indexOf(o.key) >= 0)
                     .concat(view.isPlaylist && view.pluginUi !== null ? view.pluginUi.columnOptions : [])
                 delegate: AppMenuItem {
@@ -1013,7 +1019,7 @@ FocusScope {
                     onToggleRequested: view.workspace.togglePlay()
                     onInfoRequested: {
                         view.workspace.selectTrack(modelData.id, "single", [])
-                        view.workspace.openToolWindow("info")
+                        view.workspace.openToolWindow("info", false)
                     }
                     onPlaylistRequested: (anchor) => view.openPlaylistMenu(anchor, modelData.id)
                     onContextRequested: (x, y) => {

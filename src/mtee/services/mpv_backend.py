@@ -231,6 +231,15 @@ class MpvBackend:
             self._handler = handler
 
     def load(self, source: Path | PlayableSource, session_id: int) -> None:
+        self._load(source, session_id, start_us=None)
+
+    def load_at(self, source: Path | PlayableSource, session_id: int, position_us: int) -> None:
+        """Replace what plays by ``source`` and start it at ``position_us`` (per-file ``start``)."""
+        self._load(source, session_id, start_us=max(0, int(position_us)))
+
+    def _load(
+        self, source: Path | PlayableSource, session_id: int, *, start_us: int | None
+    ) -> None:
         if self._closing.is_set() or not self._ctx:
             raise PlayerBackendError("The libmpv backend is closed.")
         headers = _header_list(source)
@@ -240,7 +249,12 @@ class MpvBackend:
             self._queued_headers.clear()
             self._current_headers = headers
         self._set_headers(headers)
-        self._command("loadfile", _target_of(source), "replace")
+        if start_us is None:
+            self._command("loadfile", _target_of(source), "replace")
+        else:
+            # The index is ignored by "replace"; the options follow it, as in queue_next.
+            seconds = format(start_us / 1_000_000, ".6f")
+            self._command("loadfile", _target_of(source), "replace", "-1", f"start={seconds}")
 
     def queue_next(self, source: Path | PlayableSource, session_id: int, gain_db: float) -> None:
         """Append the entry that follows the playing one, with its own gain.

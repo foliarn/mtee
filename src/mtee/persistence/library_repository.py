@@ -17,7 +17,14 @@ from mtee.domain.analysis import LOUDNESS_ALGORITHM_VERSION, durations_agree, fo
 from mtee.domain.file_dates import FileDates, format_file_timestamp
 from mtee.domain.metadata import MetadataSnapshot, format_bitrate
 from mtee.domain.musical_key import MusicalKey, format_key, parse_key
-from mtee.domain.source_tracks import non_file_message
+from mtee.domain.source_tracks import (
+    SourceTrack,
+    decode_stored,
+    non_file_message,
+    stored_snapshot_text,
+    timestamp_ns_of,
+    track_from_stored,
+)
 from mtee.domain.tracks import SourceRevision, TrackId, sha256_of_file
 from mtee.persistence.database import Database
 
@@ -123,7 +130,7 @@ class LibraryRepository:
             .execute("SELECT metadata_json FROM plugin_source_tracks WHERE track_id=?", (track_id,))
             .fetchone()
         )
-        return MetadataSnapshot.from_dict(json.loads(str(row[0]))) if row is not None else None
+        return decode_stored(str(row[0]))[0] if row is not None else None
 
     def source_tracks_by_ids(self, track_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
         """Return the rows of the tracks without a file among ``track_ids``, by track id."""
@@ -899,7 +906,7 @@ class LibraryRepository:
         credits.extend(
             (
                 str(row["track_id"]),
-                tuple(MetadataSnapshot.from_dict(json.loads(str(row["metadata_json"]))).artist),
+                tuple(decode_stored(str(row["metadata_json"]))[0].artist),
             )
             for row in sources
             if self._source_runs(str(row["plugin_id"]))
@@ -940,6 +947,30 @@ class LibraryRepository:
         if row is None:
             return self.source_tracks_by_ids([track_id]).get(track_id, {})
         return _track_dict(row, str(row["root_id"] or ""), track_id=track_id, display=self._display)
+
+    def source_track(self, track_id: str) -> SourceTrack | None:
+        """Return the record a plugin gave a track without a file, or None for a file track."""
+        row = (
+            self._database.connection()
+            .execute(
+                "SELECT source_key,metadata_json,album_artist FROM plugin_source_tracks "
+                "WHERE track_id=?",
+                (track_id,),
+            )
+            .fetchone()
+        )
+        if row is None:
+            return None
+        return track_from_stored(
+            str(row["source_key"]), str(row["metadata_json"]), str(row["album_artist"])
+        )
+
+    def source_provider(self, track_id: str) -> str:
+        """Return the title of the plugin that provides a track without a file, else ``""``."""
+        origin = self.source_origin(track_id)
+        if origin is None:
+            return ""
+        return self._source_plugin_titles.get(origin[0], origin[0])
 
     def source_record(self, track_id: str) -> TrackSource | None:
         """Return the path, cached metadata, and exact stored source revision."""
@@ -1159,19 +1190,35 @@ class LibraryRepository:
         """Build the interface row of a track without a file."""
         plugin_id = str(row["plugin_id"])
         values = dict(row)
+        stored = str(row["metadata_json"])
+        record = track_from_stored(str(row["source_key"]), stored, str(row["album_artist"]))
+        values["metadata_json"] = stored_snapshot_text(stored)
         playable = bool(row["source_available"]) and self._source_runs(plugin_id)
         values["status"] = "readable" if playable else "unreadable"
+        # The server's path, the modification and creation times fill the columns a file track
+        # fills from its file: the Filename, Date created and Date modified columns and their sorts.
+        values["relative_path"] = "/".join(
+            part for part in (record.folder, record.file_name) if part
+        )
+        values["file_created_at_ns"] = timestamp_ns_of(record.created_utc)
+        values["file_modified_at_ns"] = timestamp_ns_of(record.modified_utc)
         track = _track_dict(values, "", display=self._display)
+        # The size is the server's file size (0 when unknown), shown like the size of a file track.
+        size = int(record.size_bytes or 0)
         track.update(
             {
                 "folder": "",
                 "path": "",
-                "filename": "",
-                "size": "",
-                "sizeMb": 0.0,
-                "albumArtist": str(row["album_artist"]),
+                "filename": record.file_name,
+                "size": _size(size) if size else "",
+                "sizeBytes": size,
+                "sizeMb": size / (1024 * 1024),
+                "channels": record.channels or 0,
+                "albumArtist": record.album_artist,
+                "isrc": record.isrc,
                 "sourcePluginId": plugin_id,
                 "sourceKey": str(row["source_key"]),
+                "sourceProvider": self._source_plugin_titles.get(plugin_id, plugin_id),
             }
         )
         return track

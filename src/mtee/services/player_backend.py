@@ -59,6 +59,20 @@ class PlayerBackend(Protocol):
 
 
 @runtime_checkable
+class SeekReloadBackend(PlayerBackend, Protocol):
+    """A backend that can start a source at a position, so a live stream can be sought.
+
+    ``load_at`` replaces what plays by ``source`` and starts it at ``position_us``, as ``load``
+    does for the beginning. The player uses it when a stream that is not seekable is reopened
+    from a seekable source. Backends without it do not get that seek.
+    """
+
+    def load_at(
+        self, source: Path | PlayableSource, session_id: int, position_us: int, /
+    ) -> None: ...
+
+
+@runtime_checkable
 class GaplessPlayerBackend(PlayerBackend, Protocol):
     """A backend that can open the next entry ahead of time and switch with no gap.
 

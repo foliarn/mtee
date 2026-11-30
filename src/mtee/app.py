@@ -380,9 +380,10 @@ def _build_runtime(application: QGuiApplication, options: AppOptions) -> _Runtim
             device_id=load_or_create_device_id(settings),
             analysis=analysis_repository,
             credit_overrides=CreditOverrideRepository(database),
+            profile=profile,
             play_log_changed=lambda: _refresh_after_remote_plays(statistics_model, jobs, workspace),
             settings_applied=lambda _keys: _apply_synced_settings(
-                playback_settings, profile_model, playlists_model
+                playback_settings, profile, playlists_model
             ),
             restore_proposed=lambda path: _show_proposed_restore(
                 workspace, data_privacy_model, path
@@ -412,6 +413,9 @@ def _build_runtime(application: QGuiApplication, options: AppOptions) -> _Runtim
             {record.plugin_id: record.title for record in plugin_manager.plugins},
         )
         player_service.attach_track_sources(source_registry)
+        # Server songs: the Info tab saves their tags and Rename renames them through the plugin.
+        metadata_editor.attach_source_tags(source_registry)
+        workspace.attach_source_tags(source_registry)
         player_service.sourceFailed.connect(plugin_host.notify)
         artist_index.refresh()
         playlists_model.refresh()
@@ -562,12 +566,16 @@ def _refresh_after_track_files(
 
 def _apply_synced_settings(
     playback_settings: PlaybackSettingsModel,
-    profile_model: ProfileModel,
+    profile: ProfileService,
     playlists_model: PlaylistsModel,
 ) -> None:
-    """Read again what a plugin wrote with the synced settings (graphical thread)."""
+    """Read again what a plugin wrote with the synced settings (graphical thread).
+
+    The profile's listeners (the Profile view and the plugins' ``context.profile`` subscribers)
+    hear a synced display name like a change made in the view.
+    """
     playback_settings.reload()
-    profile_model.changed.emit()
+    profile.notify_changed()
     playlists_model.refresh()
 
 

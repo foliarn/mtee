@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ class PlaylistService:
         self.repository = repository
         self.library = library
         self.lock = threading.RLock()
+        self._like_listeners: list[Callable[[], None]] = []
 
     def rows(self, identity: str) -> list[dict[str, Any]]:
         if identity == LIKED_PLAYLIST_ID:
@@ -258,19 +260,68 @@ class PlaylistService:
 
     def toggle_like(self, track_id: str) -> None:
         with self.lock:
-            liked = self.repository.liked_ids()
-            key = musical_identity(self.library.track(track_id))
-            matching = [
-                identity
-                for identity in liked
-                if identity == track_id
-                or (key is not None and musical_identity(self.library.track(identity)) == key)
-            ]
+            matching = self._like_matches(track_id, self.repository.liked_ids())
             if matching:
                 for identity in matching:
                     self.repository.like(identity, False)
             else:
                 self.repository.like(track_id, True)
+            self._notify_likes()
+
+    def liked_ids(self) -> set[str]:
+        """The liked tracks, source tracks included. Read only."""
+        return set(self.repository.liked_ids())
+
+    def set_liked(self, track_ids: Sequence[str], liked: bool) -> None:
+        """Like or unlike tracks with the rules of ``toggle_like``; idempotent.
+
+        Every track is checked before anything is written: an unknown one raises ``LookupError``.
+        Listeners are told once, and only when a like changed.
+        """
+        with self.lock:
+            ids = list(dict.fromkeys(track_ids))
+            for track_id in ids:
+                if not self.library.track(track_id):
+                    raise LookupError("Choose a track from the local library.")
+            current = self.repository.liked_ids()
+            changed = False
+            for track_id in ids:
+                matching = self._like_matches(track_id, current)
+                if liked and not matching:
+                    self.repository.like(track_id, True)
+                    current.append(track_id)
+                    changed = True
+                elif not liked and matching:
+                    for identity in matching:
+                        self.repository.like(identity, False)
+                    current = [identity for identity in current if identity not in matching]
+                    changed = True
+            if changed:
+                self._notify_likes()
+
+    def add_like_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Call ``listener`` after each like change; return the function that removes it."""
+        self._like_listeners.append(listener)
+
+        def remove() -> None:
+            if listener in self._like_listeners:
+                self._like_listeners.remove(listener)
+
+        return remove
+
+    def _like_matches(self, track_id: str, liked: Sequence[str]) -> list[str]:
+        """The liked tracks that stand for ``track_id``: itself, or one of its musical identity."""
+        key = musical_identity(self.library.track(track_id))
+        return [
+            identity
+            for identity in liked
+            if identity == track_id
+            or (key is not None and musical_identity(self.library.track(identity)) == key)
+        ]
+
+    def _notify_likes(self) -> None:
+        for listener in list(self._like_listeners):
+            listener()
 
     def resolve(self, identity: str, entry_id: str, track_id: str) -> None:
         with self.lock:

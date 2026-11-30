@@ -282,6 +282,29 @@ class AnalysisRepository:
                 ),
             )
 
+    def waveforms_computed_since(self, cursor: str | None) -> tuple[list[str], str | None]:
+        """Return the tracks whose waveform was computed at or after ``cursor``, and the new cursor.
+
+        The cursor is the ``computed_at_utc`` of the newest row returned (``cursor`` again when
+        none is newer). A row at exactly the cursor is returned again: the caller compares what it
+        already sent, so a repeat costs a read and sends nothing.
+        """
+        connection = self._database.connection()
+        if cursor is None:
+            rows = connection.execute(
+                "SELECT track_id, computed_at_utc FROM track_waveforms "
+                "ORDER BY computed_at_utc, track_id"
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT track_id, computed_at_utc FROM track_waveforms "
+                "WHERE computed_at_utc >= ? ORDER BY computed_at_utc, track_id",
+                (cursor,),
+            ).fetchall()
+        if not rows:
+            return [], cursor
+        return [str(row["track_id"]) for row in rows], str(rows[-1]["computed_at_utc"])
+
     def has_current_waveform(self, track_id: str, current_duration_us: int | None) -> bool:
         """Return whether a waveform of the current version fits the audio, without reading it."""
         row = (

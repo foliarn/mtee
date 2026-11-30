@@ -44,6 +44,8 @@ class ProfileModel(QObject):
     nameChanged = Signal(str)
     noticeRaised = Signal(str)
     _avatarReady = Signal(str)
+    # Emitted by the service after any change of the name or the avatar, from any thread.
+    _profileChanged = Signal()
 
     def __init__(
         self,
@@ -57,6 +59,9 @@ class ProfileModel(QObject):
         self._revision = 0
         self._busy = False
         self._avatarReady.connect(self._on_avatar_ready)
+        self._profileChanged.connect(self._on_profile_changed)
+        # A plugin's change (context.profile) reaches the page as the user's own change does.
+        profile.add_listener(self._profileChanged.emit)
 
     @property
     def service(self) -> ProfileService:
@@ -88,7 +93,6 @@ class ProfileModel(QObject):
         except ValueError as error:
             self.noticeRaised.emit(str(error))
             return
-        self.changed.emit()
         # The playlists show the creator name; the app connects this to their refresh.
         self.nameChanged.emit(name)
 
@@ -121,6 +125,9 @@ class ProfileModel(QObject):
     @Slot()
     def clearAvatar(self) -> None:
         self._profile.clear_avatar()
+
+    @Slot()
+    def _on_profile_changed(self) -> None:
         self._revision += 1
         self.changed.emit()
 
@@ -129,9 +136,6 @@ class ProfileModel(QObject):
         self._set_busy(False)
         if error:
             self.noticeRaised.emit(error)
-            return
-        self._revision += 1
-        self.changed.emit()
 
     def _set_busy(self, value: bool) -> None:
         self._busy = value

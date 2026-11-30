@@ -24,6 +24,7 @@ from mtee.domain.job_summaries import SummaryFn
 from mtee.domain.musical_key import MusicalKey
 from mtee.domain.source_tracks import NonFileTrackError, SourceTrack, SourceTrackEntry
 from mtee.domain.tracks import TrackId
+from mtee.domain.waveform import WaveformPoints
 from mtee.models.status_bar_model import StatusBarModel, StatusState, make_status_state
 from mtee.persistence.analysis_repository import AnalysisRepository
 from mtee.persistence.credit_override_repository import CreditOverrideRepository
@@ -51,6 +52,7 @@ from mtee.plugins.api import (
     TrackAnalysisData,
     TrackData,
     TrackLoudnessData,
+    TrackWaveform,
 )
 from mtee.plugins.loader import LoadedPlugin, PluginManager, PluginStatus
 from mtee.plugins.synced_settings import (
@@ -64,6 +66,7 @@ from mtee.services.file_access import FileAccessCoordinator
 from mtee.services.file_move_service import FileMoveService
 from mtee.services.jobs import JobService
 from mtee.services.playlist_service import PlaylistService
+from mtee.services.profile_service import ProfileService
 from mtee.services.track_identity import TrackIdentity
 
 __all__ = ["PluginHost", "RecycleRequests", "RootActions"]
@@ -97,6 +100,8 @@ class PluginHost(QObject):
     uiRefreshRequested = Signal()
     dialogRequested = Signal(str, str)
     tabRequested = Signal(str, str)
+    # A plugin asked for its own page in Plugins: (plugin id, page id or "").
+    pluginPageRequested = Signal(str, str)
     # The track identifiers whose availability changed, or None for every track (plan 125.3).
     availabilityChanged = Signal(object)
     _callRequested = Signal(object)
@@ -128,9 +133,14 @@ class PluginHost(QObject):
         content_replacement: ContentReplacement | None = None,
         track_identity: TrackIdentity | None = None,
         track_files_changed: Callable[[Sequence[str]], None] | None = None,
+        profile: ProfileService | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
+        # The profile service behind ``context.profile`` (remote plan 143 G). It must be the one the
+        # Profile page uses: its listeners tell the page about a plugin's change. Without one, the
+        # capability raises CapabilityUnavailableError.
+        self._profile = profile
         self._data_dir = data_dir
         self._database = database
         self._settings = settings
@@ -219,6 +229,7 @@ class PluginHost(QObject):
             run_on_gui=lambda call: self._run_on_gui(call, log),
             open_dialog=lambda dialog_id, ref="": self._open_dialog(plugin_id, dialog_id, ref),
             open_tab=lambda kind, ref="": self._open_tab(plugin_id, kind, ref, log),
+            open_plugin_page=lambda tab="": self._open_plugin_page(plugin_id, tab),
             availability_changed=self._availability_changed,
             helper_setup=lambda: self._helper_setup(plugin_id),
             status_item=_StatusItem(plugin_id, self._call_later, self._set_status),
@@ -229,6 +240,7 @@ class PluginHost(QObject):
     def _store_capabilities(self, plugin_id: str) -> dict[str, Any]:
         """Return the sync capabilities this host can provide, for the context of a plugin."""
         capabilities: dict[str, Any] = {
+            "likes": _Likes(self._playlists, self._later_refresh_playlists, self._call_later),
             "synced_settings": _Synced(
                 self._settings, self._call_later, self._settings_applied or _ignore_keys
             ),
@@ -258,6 +270,12 @@ class PluginHost(QObject):
         if self._analysis is not None and self._credit_overrides is not None:
             capabilities["track_data"] = _TrackData(
                 self._analysis, self._credit_overrides, self._library
+            )
+        if self._analysis is not None:
+            capabilities["waveforms"] = _Waveforms(self._analysis, self._library)
+        if self._profile is not None:
+            capabilities["profile"] = _Profile(
+                self._profile, self._call_later, self._require_job_thread
             )
         return capabilities
 
@@ -300,6 +318,10 @@ class PluginHost(QObject):
             log.error("open_tab refused %r: a plugin opens only its own tab kinds.", kind)
             return
         self._call_later(lambda: self.tabRequested.emit(kind, ref))
+
+    def _open_plugin_page(self, plugin_id: str, tab: str) -> None:
+        """Ask the window to open the plugin's page in Plugins on ``tab``, from any thread."""
+        self._call_later(lambda: self.pluginPageRequested.emit(plugin_id, tab))
 
     def _availability_changed(self, track_ids: Sequence[str] | None = None) -> None:
         """Tell the workspace that the availability of ``track_ids`` changed, from any thread."""
@@ -506,6 +528,35 @@ class _Playlists:
         ]
 
 
+class _Likes:
+    """The liked tracks, through the playlist service: the rules and the notice of the interface."""
+
+    def __init__(
+        self,
+        service: PlaylistService,
+        changed: Callable[[], None],
+        call_later: Callable[[Callable[[], None]], None],
+    ) -> None:
+        self._service = service
+        self._changed = changed
+        self._call_later = call_later
+
+    def liked_ids(self) -> set[str]:
+        return self._service.liked_ids()
+
+    def set_liked(self, track_ids: Sequence[str], liked: bool) -> None:
+        if isinstance(track_ids, str):
+            raise TypeError("set_liked takes a sequence of track ids, not one string.")
+        self._service.set_liked([str(track_id) for track_id in track_ids], bool(liked))
+        self._changed()  # the playlists views read the likes again, as after a like here
+
+    def subscribe(self, callback: Callable[[], None]) -> Callable[[], None]:
+        def announce() -> None:
+            self._call_later(callback)
+
+        return self._service.add_like_listener(announce)
+
+
 class _Jobs:
     def __init__(self, jobs: JobService) -> None:
         self._jobs = jobs
@@ -710,6 +761,29 @@ class _TrackSources:
         notify = self._changed
         if track_ids and notify is not None:
             self._call_later(lambda: notify(tuple(track_ids)))
+
+
+class _Waveforms:
+    """The stored waveform of a track, in the core's format (the table the waveform view reads)."""
+
+    def __init__(self, analysis: AnalysisRepository, library: LibraryRepository) -> None:
+        self._analysis = analysis
+        self._library = library
+
+    def read(self, track_id: str) -> TrackWaveform | None:
+        stored = self._analysis.load_waveform(track_id, None)
+        if stored is None:
+            return None
+        return TrackWaveform(duration_us=stored.duration_us, points=stored.to_bytes())
+
+    def store(self, track_id: str, waveform: TrackWaveform) -> None:
+        if self._library.snapshot_of(track_id) is None:
+            raise LookupError("This track is not in the library.")
+        points = WaveformPoints.from_bytes(waveform.duration_us, bytes(waveform.points))
+        self._analysis.save_waveform(track_id, points, None)
+
+    def changed_since(self, cursor: str | None) -> tuple[list[str], str | None]:
+        return self._analysis.waveforms_computed_since(cursor)
 
 
 class _TrackData:
@@ -955,6 +1029,48 @@ class _Synced:
 
 def _announce(callback: Callable[[Sequence[str]], None], key: str) -> Callable[[], None]:
     return lambda: callback((key,))
+
+
+class _Profile:
+    """The display name and the avatar of the profile, through the profile service (plan 143 G).
+
+    The rules of the Profile page apply: an avatar is a picture of at most 5 MB in png, jpg, jpeg or
+    webp, and the change reaches the page at once. ``subscribe`` calls the plugin on the graphical
+    thread.
+    """
+
+    def __init__(
+        self,
+        service: ProfileService,
+        call_later: Callable[[Callable[[], None]], None],
+        require_job_thread: Callable[[str], None],
+    ) -> None:
+        self._service = service
+        self._call_later = call_later
+        self._require_job_thread = require_job_thread
+
+    def display_name(self) -> str:
+        return self._service.display_name()
+
+    def avatar(self) -> bytes | None:
+        self._require_job_thread("profile.avatar")
+        path = self._service.avatar_path()
+        if path is None:
+            return None
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None  # removed between the check and the read: there is no avatar now
+
+    def set_avatar(self, data: bytes, extension: str) -> None:
+        self._require_job_thread("profile.set_avatar")
+        self._service.set_avatar_bytes(bytes(data), str(extension))
+
+    def subscribe(self, callback: Callable[[], None]) -> Callable[[], None]:
+        def announce() -> None:
+            self._call_later(callback)
+
+        return self._service.add_listener(announce)
 
 
 class _Snapshots:

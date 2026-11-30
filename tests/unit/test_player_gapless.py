@@ -232,6 +232,21 @@ def test_the_switch_advances_the_queue_and_queues_the_following_track(
     database.close()
 
 
+def test_the_next_track_is_queued_from_thirty_seconds_before_the_end(
+    qapp, qtbot, tmp_path: Path
+) -> None:
+    service, backend, _clock, database, ids, _access = _setup(qapp, tmp_path)
+    _play(qtbot, service, backend, ids)
+    backend.position = 9_000_000  # 31 s left: still earlier than the lead
+    qtbot.wait(400)
+    assert backend.queued is None
+    backend.position = 10_000_000  # 30 s left: the lead starts here
+    qtbot.waitUntil(lambda: backend.queued is not None, timeout=3000)
+    assert backend.queued is not None and backend.queued[0].name == "t1.wav"
+    service.close()
+    database.close()
+
+
 def test_the_last_track_queues_nothing_and_ends_normally(qapp, qtbot, tmp_path: Path) -> None:
     service, backend, _clock, database, ids, _access = _setup(qapp, tmp_path, count=2)
     _play(qtbot, service, backend, ids, start=1)

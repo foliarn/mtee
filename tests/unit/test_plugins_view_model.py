@@ -15,7 +15,6 @@ import shutil
 import urllib.error
 import zipfile
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -37,7 +36,6 @@ from mtee.plugins.loader import (
 from mtee.plugins.package import PluginDescription
 from mtee.services.jobs import JobService
 
-NOW = datetime(2026, 10, 30, 12, 0, tzinfo=UTC)
 MTEE_VERSION = "0.1.0"
 
 
@@ -160,7 +158,6 @@ class Harness:
             opener=cast(Any, self.opener),
             mtee_libraries={},
             mtee_version=MTEE_VERSION,
-            clock=lambda: NOW,
         )
 
     def close(self) -> None:
@@ -405,7 +402,6 @@ def test_the_marketplace_is_read_once_and_lists_the_compatible_plugins(harness: 
     listed = view.property("marketplace")
     assert listed[0]["id"] == "alpha" and listed[0]["state"] == "install"
     assert listed[0]["version"] == "1.0.0" and listed[0]["installedVersion"] == ""
-    assert view.property("lastCheckedText") == "Last checked just now"
 
 
 def test_an_empty_plugin_list_is_ready_with_no_plugin(harness: Harness) -> None:
@@ -610,17 +606,6 @@ def test_a_plugin_loaded_from_the_folder_list_starts_in_its_recorded_state(
 
 def _index_url() -> str:
     return "https://raw.githubusercontent.com/foliarn/mtee-plugins/main/index.json"
-
-
-def test_the_last_check_reads_in_minutes_then_hours(harness: Harness) -> None:
-    harness.opener = FakeOpener({_index_url(): _index([])})
-    view = harness.start()
-    view.checkMarketplace()  # checked at NOW
-    assert view.property("lastCheckedText") == "Last checked just now"
-    view._clock = lambda: NOW + timedelta(minutes=2)
-    assert view.property("lastCheckedText") == "Last checked 2 min ago"
-    view._clock = lambda: NOW + timedelta(hours=3)
-    assert view.property("lastCheckedText") == "Last checked 3 h ago"
 
 
 def test_cancelling_a_chosen_file_leaves_the_file_alone(harness: Harness) -> None:

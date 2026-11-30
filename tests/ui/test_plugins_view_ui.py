@@ -289,7 +289,7 @@ def test_the_marketplace_empty_state_says_no_plugin_is_listed(demo: DemoContext)
     assert find_item(window, "pluginsMarket_convert@foliarn/mtee-plugins") is None
 
 
-def test_the_marketplace_failure_says_why_and_offers_a_new_check(demo: DemoContext) -> None:
+def test_the_marketplace_failure_says_why_and_has_no_check_button(demo: DemoContext) -> None:
     window = demo.window
     demo.view.set_marketplace(
         "failed", rows=[], error="The plugin list could not be read: no connection."
@@ -297,8 +297,15 @@ def test_the_marketplace_failure_says_why_and_offers_a_new_check(demo: DemoConte
     pump()
     assert visible(window, "marketplaceFailed")
     assert "The plugin list could not be read: no connection." in visible_texts(window)
-    click(window, cast(QQuickItem, find_item(window, "marketplaceCheckAgain")))
-    assert ("checkMarketplace",) in demo.view.calls
+    assert find_item(window, "marketplaceCheckAgain") is None
+    assert find_item(window, "pluginsCheckAgain") is None
+    assert find_item(window, "pluginsLastChecked") is None
+
+
+def test_the_plugins_view_shows_no_last_check_text_or_check_button(demo: DemoContext) -> None:
+    pump()
+    texts = visible_texts(demo.window)
+    assert not [text for text in texts if "Last checked" in text or "Check again" in text]
 
 
 def test_the_restart_footer_shows_only_when_a_restart_is_needed(demo: DemoContext) -> None:
