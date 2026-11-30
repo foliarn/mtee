@@ -16,7 +16,6 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -112,7 +111,6 @@ class PluginsViewModel(QObject):
         opener: Opener | None = None,
         mtee_libraries: Mapping[str, str] | None = None,
         mtee_version: str = __version__,
-        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -126,7 +124,6 @@ class PluginsViewModel(QObject):
         self._libraries: dict[str, str] = dict(
             mtee_runtime_libraries() if mtee_libraries is None else mtee_libraries
         )
-        self._clock = clock
         self._reveal: Callable[[Path], None] = reveal or WindowsShellReveal().open_folder
         self._restart: Callable[[], None] = restart or (
             lambda: start_detached(restart_command(), restart_environment())
@@ -142,7 +139,6 @@ class PluginsViewModel(QObject):
         # Set when the list of marketplaces changes while a read runs: the lists are read again.
         self._read_again = False
         self._add_error = ""
-        self._checked_at: datetime | None = None
         self._refusal: dict[str, str] | None = None
         self._pending: _Pending | None = None
         self._installed_rows: list[dict[str, Any]] = []
@@ -200,18 +196,6 @@ class PluginsViewModel(QObject):
     def marketplaceAddError(self) -> str:
         """The one-sentence reason the last added marketplace was refused, or an empty text."""
         return self._add_error
-
-    @Property(str, notify=changed)
-    def lastCheckedText(self) -> str:
-        if self._checked_at is None:
-            return ""
-        seconds = int((self._clock() - self._checked_at).total_seconds())
-        if seconds < 60:
-            return "Last checked just now"
-        minutes = seconds // 60
-        if minutes < 60:
-            return f"Last checked {minutes} min ago"
-        return f"Last checked {minutes // 60} h ago"
 
     def _read_search(self) -> str:
         return self._search
@@ -908,7 +892,6 @@ class PluginsViewModel(QObject):
                 if failed
                 else ""
             )
-        self._checked_at = self._clock()
         self._refresh()
         if self._read_again:
             self._read_again = False

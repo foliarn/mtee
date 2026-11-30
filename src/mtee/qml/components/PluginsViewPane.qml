@@ -192,13 +192,6 @@ Item {
                     font.pixelSize: Theme.fontSizeSecondary
                 }
 
-                TextButton {
-                    objectName: "marketplaceCheckAgain"
-                    implicitHeight: 26
-                    kind: "ghost"
-                    text: "Check again"
-                    onClicked: if (pane.view) pane.view.checkMarketplace()
-                }
             }
 
             Text {
@@ -217,7 +210,7 @@ Item {
         }
     }
 
-    // The foot: when the plugin list was last read, and what waits for a restart.
+    // The foot: the link to the Marketplaces, and what waits for a restart.
     Rectangle {
         id: foot
         anchors.bottom: parent.bottom
@@ -243,32 +236,6 @@ Item {
             Flow {
                 width: parent.width
                 spacing: 8
-
-                Text {
-                    objectName: "pluginsLastChecked"
-                    text: pane.view ? pane.view.lastCheckedText : ""
-                    visible: text.length > 0
-                    color: Theme.textMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeSmall
-                }
-
-                Text {
-                    id: checkAgain
-                    objectName: "pluginsCheckAgain"
-                    text: "Check again"
-                    color: checkMouse.containsMouse ? Theme.primary : Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeSmall
-
-                    MouseArea {
-                        id: checkMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: if (pane.view) pane.view.checkMarketplace()
-                    }
-                }
 
                 Text {
                     objectName: "pluginsOpenMarketplaces"

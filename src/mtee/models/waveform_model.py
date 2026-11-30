@@ -6,7 +6,7 @@ import struct
 from contextlib import suppress
 from typing import Any
 
-from PySide6.QtCore import Property, QByteArray, QObject, Qt, Signal, Slot
+from PySide6.QtCore import Property, QByteArray, QObject, Qt, QTimer, Signal, Slot
 
 from mtee.domain.conversion import ConversionSource
 from mtee.domain.job_summaries import fixed
@@ -23,6 +23,9 @@ from mtee.services.player_service import PlayerService
 from mtee.services.waveform_service import WaveformService
 
 __all__ = ["WaveformModel"]
+
+# How often a source track waiting for its waveform reads the store again (one indexed row).
+_AWAIT_INTERVAL_MS = 3000
 
 
 class _WaveformBridge(QObject):
@@ -60,6 +63,12 @@ class WaveformModel(QObject):
         self._job_id: JobId | None = None
         self._job_has_started = False
         self._pending_start = False
+        # A source track (no file) with no stored waveform yet: read the store again on a timer,
+        # because the plugin stores it later (sync or the server), see ``refresh``.
+        self._awaiting = False
+        self._poll = QTimer(self)
+        self._poll.setInterval(_AWAIT_INTERVAL_MS)
+        self._poll.timeout.connect(self.refresh)
         self._points: WaveformPoints | None = None
         self._bar_count = 0
         self._levels = QByteArray()
@@ -105,6 +114,20 @@ class WaveformModel(QObject):
         self._request_key = None
         self._sync_track()
 
+    @Slot()
+    def refresh(self) -> None:
+        """Show the stored waveform of the playing source track, once a plugin has stored it."""
+        if not self._awaiting:
+            self._poll.stop()
+            return
+        stored = self._service.stored(self._track_id, None)
+        if stored is None:
+            return
+        self._awaiting = False
+        self._poll.stop()
+        self._set_error("")
+        self._apply(stored)
+
     @Slot(float)
     def seekRatio(self, ratio: float) -> None:
         duration = self._player.state.duration_us or (
@@ -125,6 +148,8 @@ class WaveformModel(QObject):
         if key == self._request_key:
             return
 
+        self._awaiting = False
+        self._poll.stop()
         self._track_id = track_id
         self._request_key = key
         self._request_id += 1
@@ -145,7 +170,7 @@ class WaveformModel(QObject):
         if source_record is None:
             source_record = self._library.source_record(self._track_id)
         if source_record is None:
-            self._set_state("unavailable", "The playing audio source is unavailable.")
+            self._start_without_file()
             return
 
         duration_us = _audio_duration_us(source_record)
@@ -186,6 +211,22 @@ class WaveformModel(QObject):
             summary=fixed("Waveform generated"),
         )
         self._job_has_started = False
+
+    def _start_without_file(self) -> None:
+        """A track with no file: its stored waveform, else the reason it has none."""
+        stored = self._service.stored(self._track_id, None)
+        if stored is not None:
+            self._request_key = (self._track_id, None)
+            self._set_error("")
+            self._apply(stored)
+            return
+        if self._library.source_tracks_by_ids([self._track_id]):
+            self._request_key = (self._track_id, None)
+            self._awaiting = True
+            self._set_state("unavailable", "No waveform yet.")
+            self._poll.start()
+            return
+        self._set_state("unavailable", "The playing audio source is unavailable.")
 
     @Slot(object)
     def _on_job_updated(self, status: object) -> None:

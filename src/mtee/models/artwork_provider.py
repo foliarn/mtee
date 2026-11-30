@@ -6,26 +6,88 @@ import logging
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from PySide6.QtCore import QSize
 from PySide6.QtGui import QImage
-from PySide6.QtQml import QQmlImageProviderBase
-from PySide6.QtQuick import QQuickImageProvider
+from PySide6.QtQuick import QQuickAsyncImageProvider, QQuickImageResponse, QQuickTextureFactory
 
 from mtee.domain.tracks import SourceRevision
 from mtee.persistence.library_repository import LibraryRepository
 from mtee.services.artwork_service import ArtworkService, placeholder_image
 
-__all__ = ["ARTWORK_CACHE_LIMIT", "ARTWORK_PROVIDER_ID", "ArtworkProvider"]
+__all__ = ["ARTWORK_CACHE_LIMIT", "ARTWORK_PROVIDER_ID", "ARTWORK_WORKERS", "ArtworkProvider"]
 
 _LOGGER = logging.getLogger(__name__)
 
 ARTWORK_PROVIDER_ID = "artwork"
 ARTWORK_CACHE_LIMIT = 32 * 1024 * 1024
+# Requests decoded at once from the files of this computer.
+ARTWORK_WORKERS = 4
+# Covers a plugin gives (each one may wait on the network), on threads of their own, so a slow
+# server never holds up the covers of local files.
+PLUGIN_COVER_WORKERS = 4
 
 
-class ArtworkProvider(QQuickImageProvider):
-    """Decode and resize artwork on Qt's image worker threads, never in QML."""
+class _ImageResponse(QQuickImageResponse):
+    """The answer to one request: the texture once a worker has it, or nothing if cancelled."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._texture: QQuickTextureFactory | None = None
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._future: Future[None] | None = None
+        # Set once the request is answered or dropped: tests wait on it, Qt does not.
+        self.settled = threading.Event()
+
+    def attach(self, future: Future[None]) -> None:
+        """Keep the queued work, so that a cancel can take it off the queue."""
+        with self._lock:
+            self._future = future
+            cancelled = self._cancelled
+        if cancelled:
+            future.cancel()
+
+    def is_cancelled(self) -> bool:
+        with self._lock:
+            return self._cancelled
+
+    def deliver(self, texture: QQuickTextureFactory | None) -> None:
+        with self._lock:
+            if self._cancelled:
+                self.settled.set()
+                return
+            self._texture = texture
+        self.settled.set()
+        self.finished.emit()
+
+    def drop(self) -> None:
+        self.settled.set()
+
+    def textureFactory(self) -> QQuickTextureFactory:
+        """The texture; None (a null factory) when the request was cancelled or never answered."""
+        with self._lock:
+            return self._texture  # type: ignore[return-value]
+
+    def cancel(self) -> None:
+        """Qt calls this when the item asking for the image is gone: the queued work is skipped."""
+        with self._lock:
+            self._cancelled = True
+            future = self._future
+        if future is not None:
+            future.cancel()
+        self.settled.set()
+
+
+class ArtworkProvider(QQuickAsyncImageProvider):
+    """Decode and resize artwork on worker threads, never in QML.
+
+    Qt asks for an image with ``requestImageResponse``, on the graphical thread. The request goes
+    to a first-in first-out queue served by ``ARTWORK_WORKERS`` threads, so the rows that Qt asks
+    for first (the top of a list) are served first. A request whose item went away (scrolled out
+    of a list) is cancelled: if it is still queued it is never decoded.
+    """
 
     def __init__(
         self,
@@ -34,10 +96,14 @@ class ArtworkProvider(QQuickImageProvider):
         *,
         cache_limit: int = ARTWORK_CACHE_LIMIT,
         source_cover: Callable[[str, str], bytes | None] | None = None,
+        workers: int = ARTWORK_WORKERS,
     ) -> None:
-        super().__init__(
-            QQmlImageProviderBase.ImageType.Image,
-            QQmlImageProviderBase.Flag.ForceAsynchronousImageLoading,
+        super().__init__()
+        self._executor = ThreadPoolExecutor(
+            max_workers=max(1, workers), thread_name_prefix="artwork"
+        )
+        self._plugin_executor = ThreadPoolExecutor(
+            max_workers=PLUGIN_COVER_WORKERS, thread_name_prefix="artwork-plugin"
         )
         self._library = library
         # The cover of a track a plugin provides without a file: (plugin id, key) -> image bytes.
@@ -59,6 +125,63 @@ class ArtworkProvider(QQuickImageProvider):
         """
         with self._source_lock:
             self._closed = True
+        self._executor.shutdown(wait=False, cancel_futures=True)
+        self._plugin_executor.shutdown(wait=False, cancel_futures=True)
+
+    def requestImageResponse(self, image_id: str, requested_size: QSize) -> QQuickImageResponse:
+        """Queue the request; a worker answers it through the response (see ``_ImageResponse``)."""
+        response = _ImageResponse()
+        try:
+            future = self._executor.submit(self._answer, response, image_id, requested_size)
+        except RuntimeError:
+            # Closed: the application is shutting down. The placeholder is answered at once.
+            response.deliver(self._placeholder_texture(image_id))
+            return response
+        response.attach(future)
+        return response
+
+    def _answer(
+        self,
+        response: _ImageResponse,
+        image_id: str,
+        requested_size: QSize,
+        *,
+        on_plugin_pool: bool = False,
+    ) -> None:
+        if response.is_cancelled():
+            response.drop()
+            return
+        if not on_plugin_pool and self._is_plugin_track(image_id):
+            # The plugin's cover may wait on the network: it moves to the plugin pool, in order.
+            try:
+                self._plugin_executor.submit(
+                    self._answer, response, image_id, requested_size, on_plugin_pool=True
+                )
+            except RuntimeError:
+                response.deliver(self._placeholder_texture(image_id))
+            return
+        try:
+            image = self.requestImage(image_id, QSize(), requested_size)
+            texture = QQuickTextureFactory.textureFactoryForImage(image)
+        except Exception:
+            _LOGGER.debug("The artwork request %s failed", image_id, exc_info=True)
+            texture = self._placeholder_texture(image_id)
+        response.deliver(texture)
+
+    def _is_plugin_track(self, image_id: str) -> bool:
+        """Whether the request is for a track a plugin provides without a file (cheap read)."""
+        if self._source_cover is None:
+            return False
+        track_id = image_id.split("/", 1)[0]
+        with self._source_lock:
+            if self._closed:
+                return False
+            if self._library.artwork_source(track_id) is not None:
+                return False
+            return self._library.source_origin(track_id) is not None
+
+    def _placeholder_texture(self, image_id: str) -> QQuickTextureFactory:
+        return QQuickTextureFactory.textureFactoryForImage(placeholder_image(image_id, 64))
 
     def requestImage(self, image_id: str, size: QSize, requested_size: QSize) -> QImage:
         """Return ``track-id/generation/size`` after checking the source revision."""

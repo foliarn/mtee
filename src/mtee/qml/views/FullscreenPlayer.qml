@@ -164,7 +164,7 @@ Rectangle {
             spacing: 2
 
             SectionLabel {
-                text: "Playing from " + (player.playback.playingSourceKind === "playlist" ? "playlist" : "folder")
+                text: "Playing from " + player.workspace.playingSourceKindLabel
             }
 
             Text {

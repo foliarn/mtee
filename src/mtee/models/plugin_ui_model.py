@@ -34,10 +34,12 @@ from mtee.plugins.api import (
     DeleteRequest,
     JobContext,
     LibraryScanned,
+    LibraryTracks,
     PaneAction,
     PlaylistMeta,
     PluginActivity,
     PluginDialog,
+    ProfileSection,
     SettingsPage,
     SidebarSection,
     TabAction,
@@ -74,6 +76,8 @@ class PluginUiModel(QObject):
     noticeRaised = Signal(str)
     waitingChanged = Signal()
     dialogRequested = Signal(str, str)
+    # A plugin asked for one of its pages in Plugins; the open detail tab takes it.
+    pageRequested = Signal(str)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -84,11 +88,16 @@ class PluginUiModel(QObject):
         self._columns: list[RegisteredColumn] = []
         self._track_actions: dict[str, _Owned[TrackAction]] = {}
         self._pages: dict[str, _Owned[SettingsPage]] = {}
+        # The Profile page blocks, by plugin id: a plugin declares at most one (remote plan 143 G).
+        self._profile_sections: dict[str, _Owned[ProfileSection]] = {}
         self._scan_hooks: list[_Owned[LibraryScanned]] = []
         self._playlist_meta: list[_Owned[PlaylistMeta]] = []
         self._waiting: dict[str, _Owned[WaitingItems]] = {}
         self._dialogs: dict[str, _Owned[PluginDialog]] = {}
         self._delete_choices: dict[str, _Owned[DeleteChoices]] = {}
+        # The titles of the running plugins, and the page each one asked for in Plugins.
+        self._titles: dict[str, str] = {}
+        self._page_requests: dict[str, str] = {}
         # Read on registration and on refresh: the counts, badges and button visibilities.
         self._section_counts: dict[str, int] = {}
         self._activity_badges: dict[str, int] = {}
@@ -109,6 +118,7 @@ class PluginUiModel(QObject):
             if record.status is not PluginStatus.RUNNING:
                 continue
             plugin_id, title = record.plugin_id, record.title
+            self._titles[plugin_id] = title
             for item in record.contributions:
                 if isinstance(item, PluginActivity):
                     self._activities[f"{plugin_id}.{item.activity_id}"] = _Owned(
@@ -147,6 +157,9 @@ class PluginUiModel(QObject):
                         plugin_id, title, item
                     )
                     self._adopt(item.backend)
+                elif isinstance(item, ProfileSection):
+                    self._profile_sections[plugin_id] = _Owned(plugin_id, title, item)
+                    self._adopt(item.backend)
         for section in self._sections.values():
             self._adopt(section.item.model)
         for activity in self._activities.values():
@@ -179,6 +192,7 @@ class PluginUiModel(QObject):
             or self._columns
             or self._track_actions
             or self._pages
+            or self._profile_sections
             or self._waiting
         )
 
@@ -354,7 +368,52 @@ class PluginUiModel(QObject):
 
     def is_track_list_kind(self, kind: str) -> bool:
         owned = self._kinds.get(kind)
-        return owned is not None and not isinstance(owned.item.content, Path)
+        return owned is not None and not isinstance(owned.item.content, Path | LibraryTracks)
+
+    @Slot(str, result=bool)
+    def isLibraryList(self, kind: str) -> bool:
+        """Whether ``kind`` is a plugin tab shown in the local folder view (``LibraryTracks``)."""
+        return self.is_library_list_kind(kind)
+
+    def is_library_list_kind(self, kind: str) -> bool:
+        """Whether ``kind`` is a plugin tab shown in the local folder view (``LibraryTracks``)."""
+        owned = self._kinds.get(kind)
+        return owned is not None and isinstance(owned.item.content, LibraryTracks)
+
+    def library_track_ids(self, kind: str, ref: str) -> list[str]:
+        """The library track ids of a ``LibraryTracks`` tab (job thread); none when it fails."""
+        owned = self._kinds.get(kind)
+        if owned is None or not isinstance(owned.item.content, LibraryTracks):
+            return []
+        given = self._guard(owned.plugin_title, "reading a list", owned.item.content.track_ids, ref)
+        return [str(identity) for identity in given or () if identity]
+
+    @Slot(str, result=bool)
+    def hasTabHeader(self, kind: str) -> bool:
+        """Whether the plugin gave a ``TabKind.header``, which the folder view heading then uses."""
+        owned = self._kinds.get(kind)
+        return owned is not None and owned.item.header is not None
+
+    def plugin_title(self, plugin_id: str) -> str:
+        """The title of a running plugin, or an empty string."""
+        return self._titles.get(plugin_id, "")
+
+    def request_page(self, plugin_id: str, tab: str) -> None:
+        """Remember the page a plugin asked for in Plugins; an unknown page opens About."""
+        key = f"{SETTINGS_PAGE_PREFIX}{plugin_id}.{tab}" if tab else "about"
+        if tab and key not in self._pages:
+            logging.getLogger(f"mtee.plugins.{plugin_id}").error(
+                "open_plugin_page refused %r: the plugin has no such Settings page; About opens.",
+                tab,
+            )
+            key = "about"
+        self._page_requests[plugin_id] = key
+        self.pageRequested.emit(plugin_id)
+
+    @Slot(str, result=str)
+    def takePageRequest(self, plugin_id: str) -> str:
+        """The page key a plugin asked for and not yet taken, or an empty string; then cleared."""
+        return self._page_requests.pop(plugin_id, "")
 
     def tab_title(self, kind: str, ref: str) -> str:
         owned = self._kinds.get(kind)
@@ -407,7 +466,7 @@ class PluginUiModel(QObject):
         one, or whose file is not readable, is unavailable.
         """
         owned = self._kinds.get(kind)
-        if owned is None or isinstance(owned.item.content, Path):
+        if owned is None or isinstance(owned.item.content, Path | LibraryTracks):
             return []
         given = self._guard(owned.plugin_title, "reading a list", owned.item.content, ref)
         rows: list[dict[str, Any]] = []
@@ -601,6 +660,26 @@ class PluginUiModel(QObject):
     @Slot(str, result=QObject)
     def settingsPageBackend(self, key: str) -> QObject | None:
         owned = self._pages.get(key)
+        return owned.item.backend if owned is not None else None
+
+    # ------------------------------------------------------------------ profile sections
+
+    @Slot(result=list)
+    def profileSections(self) -> list[dict[str, str]]:
+        """The Profile page blocks of the running plugins: ``key`` (the plugin id) and ``title``."""
+        return [
+            {"key": plugin_id, "title": owned.item.title}
+            for plugin_id, owned in self._profile_sections.items()
+        ]
+
+    @Slot(str, result=str)
+    def profileSectionQml(self, key: str) -> str:
+        owned = self._profile_sections.get(key)
+        return QUrl.fromLocalFile(str(owned.item.content)).toString() if owned else ""
+
+    @Slot(str, result=QObject)
+    def profileSectionBackend(self, key: str) -> QObject | None:
+        owned = self._profile_sections.get(key)
         return owned.item.backend if owned is not None else None
 
     # ------------------------------------------------------------------ waiting for the user

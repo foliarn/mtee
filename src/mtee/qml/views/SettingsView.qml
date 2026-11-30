@@ -400,7 +400,7 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - keysBadge.width - 24
                         elide: Text.ElideRight
-                        text: shortcutRow.modelData.action
+                        text: shortcutRow.modelData.action || ""
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSizeBody
@@ -419,7 +419,7 @@ Rectangle {
                         Text {
                             id: keysText
                             anchors.centerIn: parent
-                            text: shortcutRow.modelData.keys
+                            text: shortcutRow.modelData.keys || ""
                             color: Theme.textSecondary
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSizeSmall

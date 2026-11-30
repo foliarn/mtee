@@ -16,7 +16,7 @@ Rectangle {
     property int groupIndex: 0
     property int bottomInset: 0
     readonly property var pluginsView: workspace.pluginsView
-    readonly property var pluginUi: workspace.pluginUi
+    readonly property var pluginUi: workspace.pluginUi || null
     readonly property string pluginId: tab ? String(tab.ref) : ""
     // The row of the plugin: an installed plugin, or a Marketplace entry that is not installed.
     property var row: ({})
@@ -68,6 +68,11 @@ Rectangle {
         }
         detail.row = found
         detail.offer = entry
+        // A page the plugin asked for with open_plugin_page is shown once; otherwise About stays.
+        const wanted = detail.pluginUi && detail.pluginId.length > 0
+            ? detail.pluginUi.takePageRequest(detail.pluginId) : ""
+        if (wanted.length > 0)
+            detail.page = wanted
         detail.refreshTabs()
     }
 
@@ -113,6 +118,7 @@ Rectangle {
         target: detail.pluginUi
         ignoreUnknownSignals: true
         function onChanged() { detail.refresh() }
+        function onPageRequested(pluginId) { if (pluginId === detail.pluginId) detail.refresh() }
     }
 
     SettingsLayout {

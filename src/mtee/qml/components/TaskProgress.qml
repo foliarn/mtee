@@ -16,7 +16,6 @@ Item {
     readonly property int moreCount: Math.max(0, running.length - 1)
     readonly property bool ringOnly: windowWidth < 760
     readonly property bool barOnly: windowWidth < 1100
-    readonly property bool indeterminate: current !== null && current.total < 0
     readonly property string countText: {
         if (current === null || current.total <= 0 || current.completed < 0)
             return ""
@@ -70,8 +69,6 @@ Item {
         anchors.fill: parent
         anchors.leftMargin: 8
         anchors.rightMargin: 8
-        anchors.topMargin: 7
-        anchors.bottomMargin: 7
 
         Text {
             id: labelText
@@ -80,7 +77,7 @@ Item {
             anchors.left: parent.left
             anchors.right: countText.left
             anchors.rightMargin: 8
-            anchors.top: parent.top
+            anchors.verticalCenter: parent.verticalCenter
             text: strip.current ? strip.current.label : ""
             elide: Text.ElideRight
             color: Theme.textPrimary
@@ -94,7 +91,7 @@ Item {
             visible: !strip.barOnly && text.length > 0
             anchors.right: moreText.visible ? moreText.left : parent.right
             anchors.rightMargin: moreText.visible ? 6 : 0
-            anchors.top: parent.top
+            anchors.verticalCenter: parent.verticalCenter
             text: strip.countText
             color: Theme.textSecondary
             font.family: Theme.fontFamily
@@ -106,40 +103,13 @@ Item {
             objectName: "taskProgressMore"
             visible: strip.moreCount > 0
             anchors.right: parent.right
-            anchors.top: parent.top
+            anchors.verticalCenter: parent.verticalCenter
             text: "+" + strip.moreCount
             color: Theme.textSecondary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSmall
         }
 
-        ProgressLine {
-            id: bar
-            objectName: "taskProgressBar"
-            visible: !strip.indeterminate
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            progress: strip.current ? strip.current.progress : 0
-            status: "running"
-        }
-
-        // The unknown total: a segment that sweeps along the bar.
-        Rectangle {
-            id: sweep
-            objectName: "taskProgressSweep"
-            visible: strip.indeterminate
-            y: body.height - 3
-            width: body.width * 0.3
-            height: 3
-            color: Theme.primary
-
-            SequentialAnimation on x {
-                running: sweep.visible
-                loops: Animation.Infinite
-                NumberAnimation { from: -sweep.width; to: body.width; duration: 1200 }
-            }
-        }
     }
 
     Popover {

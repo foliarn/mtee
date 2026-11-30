@@ -107,10 +107,6 @@ class FakePluginsView(QObject):
     def marketplaceAddError(self) -> str:
         return self._add_error
 
-    @Property(str, notify=changed)
-    def lastCheckedText(self) -> str:
-        return "Last checked 2 min ago"
-
     def _read_search(self) -> str:
         return self._search
 

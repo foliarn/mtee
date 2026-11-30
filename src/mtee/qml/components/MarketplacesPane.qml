@@ -185,7 +185,7 @@ SettingsLayout {
             topPadding: 8
             visible: text.length > 0
             wrapMode: Text.WordWrap
-            text: page.view ? page.view.marketplaceAddError : ""
+            text: (page.view && page.view.marketplaceAddError) || ""
             color: Theme.danger
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSmall

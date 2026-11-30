@@ -376,6 +376,7 @@ Item {
 
     Connections {
         target: bell.workspace
+        ignoreUnknownSignals: true
         function onMessageChanged() {
             const text = bell.workspace.message
             if (text.length === 0) {

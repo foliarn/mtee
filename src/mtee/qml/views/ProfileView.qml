@@ -22,6 +22,10 @@ Flickable {
         { "key": "all", "label": "All time" }
     ]
     property string notice: ""
+    // The Profile blocks of the running plugins (ProfileSection), empty without the workspace model.
+    readonly property var pluginUi: workspace && typeof workspace.pluginUi !== "undefined" ? workspace.pluginUi : null
+    readonly property var pluginSections: available && pluginUi && pluginUi.revision >= 0
+        ? pluginUi.profileSections() : []
 
     contentHeight: profileContent.implicitHeight + 64 + bottomInset
     clip: true
@@ -402,6 +406,53 @@ Flickable {
             color: Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSmall
+        }
+
+        // The block of each running plugin (ProfileSection): its title, then its own QML page.
+        Repeater {
+            objectName: "profileSections"
+            model: profileFlick.pluginSections
+
+            delegate: Column {
+                id: sectionBlock
+                required property var modelData
+                objectName: "profileSection_" + modelData.key
+                width: parent.width
+                spacing: 12
+
+                Text {
+                    text: sectionBlock.modelData.title
+                    width: parent.width
+                    elide: Text.ElideRight
+                    color: Theme.textPrimary
+                    font.family: Theme.displayFontFamily
+                    font.pixelSize: Theme.fontSizeTitle
+                    font.weight: Font.Bold
+                }
+
+                Rectangle { width: parent.width; height: 1; color: Theme.separator }
+
+                Loader {
+                    id: sectionLoader
+                    objectName: "profileSectionPage"
+                    width: parent.width
+                    source: profileFlick.pluginUi ? profileFlick.pluginUi.profileSectionQml(sectionBlock.modelData.key) : ""
+                    onLoaded: {
+                        item.workspace = profileFlick.workspace
+                        item.backend = profileFlick.pluginUi.profileSectionBackend(sectionBlock.modelData.key)
+                    }
+                }
+
+                Text {
+                    visible: sectionLoader.status === Loader.Error
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: "This section could not be loaded."
+                    color: Theme.warning
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSecondary
+                }
+            }
         }
     }
 

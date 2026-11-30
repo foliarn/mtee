@@ -67,6 +67,7 @@ __all__ = [
     "LibraryRoot",
     "LibraryScanned",
     "LibraryTrack",
+    "LibraryTracks",
     "NonFileTrackError",
     "PaneAction",
     "PlayLogAccess",
@@ -86,6 +87,8 @@ __all__ = [
     "PluginRowsModel",
     "PluginService",
     "PluginSettings",
+    "ProfileAccess",
+    "ProfileSection",
     "RecycleFailure",
     "RecycleOutcome",
     "SettingNotSyncedError",
@@ -114,7 +117,9 @@ __all__ = [
     "TrackLoudnessData",
     "TrackSource",
     "TrackSourceAccess",
+    "TrackWaveform",
     "WaitingItems",
+    "WaveformAccess",
 ]
 
 # The version of the contract between the core and a plugin (see docs/plugins.md, section 9).
@@ -596,6 +601,49 @@ class TrackDataAccess(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class TrackWaveform:
+    """The stored waveform of a track, in the core's own format (see ``WaveformAccess``).
+
+    ``points`` is the byte form of the core's waveform: 1200 little-endian records of
+    ``<hhH`` (minimum, maximum, RMS), as the core stores it. ``duration_us`` is the length of
+    the audio in microseconds. Nothing here names a file or a server.
+    """
+
+    duration_us: int
+    points: bytes
+
+
+class WaveformAccess(Protocol):
+    """The waveform of a track, as the core stores it for the waveform view (optional capability).
+
+    ``read`` returns the stored waveform of a track, local or source, or ``None``. ``store``
+    keeps a waveform for a track of the library (local or a source track of any plugin): it
+    replaces the stored one, and the waveform view of that track shows it the next time it
+    looks. ``store`` raises ``LookupError`` for a track that is not in the library and
+    ``ValueError`` for bytes that are not a waveform. ``changed_since(cursor)`` lists the tracks
+    whose waveform was stored or computed at or after ``cursor`` (``None`` for all), and the
+    cursor to keep for the next call (``cursor`` again when nothing is newer). Any thread.
+    """
+
+    def read(self, track_id: str) -> TrackWaveform | None: ...
+
+    def store(self, track_id: str, waveform: TrackWaveform) -> None: ...
+
+    def changed_since(self, cursor: str | None) -> tuple[list[str], str | None]: ...
+
+
+class _UnavailableWaveforms:
+    def read(self, track_id: str) -> TrackWaveform | None:
+        raise CapabilityUnavailableError("Waveforms are not available in this context.")
+
+    def store(self, track_id: str, waveform: TrackWaveform) -> None:
+        raise CapabilityUnavailableError("Waveforms are not available in this context.")
+
+    def changed_since(self, cursor: str | None) -> tuple[list[str], str | None]:
+        raise CapabilityUnavailableError("Waveforms are not available in this context.")
+
+
 class SettingNotSyncedError(ValueError):
     """A setting key that the core does not allow to travel between devices."""
 
@@ -665,6 +713,89 @@ class DatabaseSnapshot(Protocol):
         database. Not the graphical thread (``RuntimeError``): submit it with ``context.jobs``.
         """
         ...
+
+
+class LikesAccess(Protocol):
+    """The liked tracks of the library, with the rules of the Like of the interface.
+
+    A like names a library track, a track without a file included. ``set_liked`` follows
+    ``toggle_like`` of the interface: a track whose musical identity is already liked counts as
+    liked, and an unlike clears every liked track of that identity. Both are idempotent: a call
+    that changes nothing stores nothing and announces nothing. An unknown track raises
+    ``LookupError``, and nothing is changed. The views read the likes again, as after a like in
+    the interface. Any thread; a call waits for a running playlist operation.
+    """
+
+    def liked_ids(self) -> set[str]:
+        """The identifiers of the liked tracks, track without a file included. Any thread."""
+        ...
+
+    def set_liked(self, track_ids: Sequence[str], liked: bool) -> None:
+        """Like or unlike ``track_ids``. Any thread."""
+        ...
+
+    def subscribe(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """Call ``callback`` on the graphical thread after any like change, from the interface
+        or a plugin, and return the function that stops the calls. Each call says only that
+        the likes changed: read them again with ``liked_ids``."""
+        ...
+
+
+class _UnavailableLikes:
+    def liked_ids(self) -> set[str]:
+        raise CapabilityUnavailableError("Likes are not available in this context.")
+
+    def set_liked(self, track_ids: Sequence[str], liked: bool) -> None:
+        raise CapabilityUnavailableError("Likes are not available in this context.")
+
+    def subscribe(self, callback: Callable[[], None]) -> Callable[[], None]:
+        raise CapabilityUnavailableError("Likes are not available in this context.")
+
+
+class ProfileAccess(Protocol):
+    """The profile of this MTEE: the display name and the avatar picture (remote plan 143 G).
+
+    ``avatar()`` returns the bytes of the picture the Profile page shows, or ``None`` when there is
+    none. ``set_avatar(data, extension)`` stores a picture as the avatar, as the Profile page does
+    when the user picks an image: ``data`` is at most 5 MB and ``extension`` is ``png``, ``jpg``,
+    ``jpeg`` or ``webp`` (a leading dot is allowed). Another extension, a larger picture, or bytes
+    that are not an image of that kind raise ``ValueError``, and the avatar stays as it was.
+    ``display_name()`` is the name written on the playlists, or an empty string.
+    ``subscribe(callback)`` calls ``callback()`` on the graphical thread after the avatar or the
+    display name changed, by the user or a plugin, and returns the function that stops the calls.
+    ``avatar`` and ``set_avatar`` read and write files: job thread only (``RuntimeError`` on the
+    graphical thread). ``display_name`` and ``subscribe`` work from any thread.
+    """
+
+    def display_name(self) -> str:
+        """The display name, or an empty string when none is set. Any thread."""
+        ...
+
+    def avatar(self) -> bytes | None:
+        """The bytes of the avatar picture, or ``None``. Job thread only."""
+        ...
+
+    def set_avatar(self, data: bytes, extension: str) -> None:
+        """Store ``data`` as the avatar picture. Job thread only; see the class for the rules."""
+        ...
+
+    def subscribe(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """Call ``callback`` after the avatar or the display name changed; return its remover."""
+        ...
+
+
+class _UnavailableProfile:
+    def display_name(self) -> str:
+        raise CapabilityUnavailableError("The profile is not available in this context.")
+
+    def avatar(self) -> bytes | None:
+        raise CapabilityUnavailableError("The profile is not available in this context.")
+
+    def set_avatar(self, data: bytes, extension: str) -> None:
+        raise CapabilityUnavailableError("The profile is not available in this context.")
+
+    def subscribe(self, callback: Callable[[], None]) -> Callable[[], None]:
+        raise CapabilityUnavailableError("The profile is not available in this context.")
 
 
 class TrackSourceAccess(Protocol):
@@ -847,14 +978,20 @@ class PluginContext:
     ``open_tab(kind, ref)`` opens, or focuses when it is already open, a tab of one of the
     plugin's own ``TabKind`` (``kind`` must start with ``<plugin_id>.``); any thread may call
     it, the tab opens on the graphical thread.
+    ``open_plugin_page(tab)`` opens the plugin's detail page in Plugins on one of its
+    ``SettingsPage`` (``tab`` is the ``page_id``), or on About when ``tab`` is ``""``; an unknown
+    page opens About and is logged. Any thread may call it.
     ``play_log``, ``track_data``, ``synced_settings`` and ``database_snapshot`` are the
     optional store capabilities for sync; ``playlists`` also reads and checks playlist
-    revisions. ``track_sources`` stores the tracks the plugin provides without a file; its
+    revisions. ``likes`` reads and sets the liked tracks, with the rules of the interface's Like.
+    ``track_sources`` stores the tracks the plugin provides without a file; its
     ``TrackSource`` contribution opens them. ``status_item`` shows the plugin's item in the
     status bar; its ``StatusItem`` contribution declares it. ``availability_changed(track_ids)``
     makes the core ask the ``TrackAvailability`` contribution again for those tracks (every
     track for None); any thread may call it.
     ``ffmpeg_path()`` returns the core's pinned ``ffmpeg`` executable; any thread may call it.
+    ``profile`` reads and sets the display name and the avatar picture, see ``ProfileAccess``;
+    it raises ``CapabilityUnavailableError`` in a context built without it.
     ``files.read_lease`` and ``ffmpeg_path()`` raise ``CapabilityUnavailableError`` in a context
     built without them (``ffmpeg_executable`` and the file-access coordinator). ``library.roots()``
     is part of ``library``, which every context has.
@@ -874,6 +1011,7 @@ class PluginContext:
     run_on_gui: Callable[[Callable[[], None]], None] = field(default=lambda call: call())
     open_dialog: Callable[[str, str], None] = field(default=lambda dialog_id, ref="": None)
     open_tab: Callable[[str, str], None] = field(default=lambda kind, ref="": None)
+    open_plugin_page: Callable[[str], None] = field(default=lambda tab="": None)
     # The plugin folder and the shared libraries that a helper process of this plugin needs.
     helper_setup: Callable[[], HelperSetup] = field(default=lambda: HelperSetup())
     # Optional capabilities for sync (plan 125.6); a context built without them raises
@@ -882,6 +1020,8 @@ class PluginContext:
     track_data: TrackDataAccess = field(default_factory=_UnavailableTrackData)
     synced_settings: SyncedSettings = field(default_factory=_UnavailableSyncedSettings)
     database_snapshot: DatabaseSnapshot = field(default_factory=_UnavailableDatabaseSnapshot)
+    # The liked tracks, shared with the interface's Like (remote plan 143 F).
+    likes: LikesAccess = field(default_factory=_UnavailableLikes)
     # Tracks without a file (plan 125.2).
     track_sources: TrackSourceAccess = field(default_factory=_UnavailableTrackSources)
     # The item of the status bar (plan 125.5); a context built without one ignores the calls.
@@ -890,6 +1030,10 @@ class PluginContext:
     availability_changed: AvailabilityChanged = field(default=_ignore_availability_changed)
     # The core's pinned ffmpeg executable (remote plan 126.1); behind ``ffmpeg_path()``.
     ffmpeg_executable: Callable[[], Path] = field(default=_unavailable_ffmpeg)
+    # The stored waveform of a track, local or source (optional, remote plan 143 D).
+    waveforms: WaveformAccess = field(default_factory=_UnavailableWaveforms)
+    # The display name and the avatar of the profile (remote plan 143 G); see ``ProfileAccess``.
+    profile: ProfileAccess = field(default_factory=_UnavailableProfile)
 
     @property
     def data_dir(self) -> Path:
@@ -1065,19 +1209,34 @@ class TabHeader:
 
 
 @dataclass(frozen=True, slots=True)
+class LibraryTracks:
+    """The tracks of a tab shown as a local Explorer folder view (plan 143, E1).
+
+    ``track_ids(ref)`` returns the library track ids of the ref, in any order; they may be source
+    tracks of the plugin (see "Track sources"). The tab has the folder view: its columns, sort,
+    column menu, filters, search, selection and context menu. It runs on a job thread, like a
+    ``TabKind`` track list function, and returns quickly.
+    """
+
+    track_ids: Callable[[str], Sequence[str]]
+
+
+@dataclass(frozen=True, slots=True)
 class TabKind(Contribution):
     """A kind of editor tab. ``kind`` is ``"<plugin_id>.<name>"``; tabs are not restored.
 
     ``content`` is either the path of a plugin QML file, loaded in the tab with a ``Loader``
-    and given ``workspace``, ``tab``, ``groupIndex``, ``bottomInset`` and ``backend``, or a
+    and given ``workspace``, ``tab``, ``groupIndex``, ``bottomInset`` and ``backend``, a
     function that returns the ``TrackListRow`` of a ref, which the core shows with its own
-    track list (search, sort, selection, queue and context menu included). ``title_fn``
-    gives the title of the tab for a ref; ``header`` the header of a track list tab.
+    track list (search, sort, selection, queue and context menu included), or a
+    ``LibraryTracks``, whose tracks the core shows in the local folder view. ``title_fn``
+    gives the title of the tab for a ref; ``header`` the header of a track list tab, and for a
+    ``LibraryTracks`` tab the heading of the folder view (``kind_label``, ``title`` and ``meta``).
     """
 
     kind: str
     title_fn: Callable[[str], str]
-    content: Path | Callable[[str], Sequence[TrackListRow]]
+    content: Path | Callable[[str], Sequence[TrackListRow]] | LibraryTracks
     header: Callable[[str], TabHeader] | None = None
     backend: QObject | None = None
     icon: str = "playlists"
@@ -1160,6 +1319,20 @@ class SettingsPage(Contribution):
 
     page_id: str
     label: str
+    content: Path
+    backend: QObject | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileSection(Contribution):
+    """A block of the Profile page, under the listening statistics, while the plugin runs.
+
+    ``title`` is its heading and ``content`` a plugin QML file, given ``workspace`` and ``backend``
+    like a Settings page. A plugin declares at most one. It shows the plugin's account, for example.
+    """
+
+    section_id: str
+    title: str
     content: Path
     backend: QObject | None = None
 
@@ -1344,10 +1517,39 @@ class TrackSource(Contribution):
     ``cover(source_key)`` returns the bytes of the cover image (PNG or JPEG), or ``None``. It
     runs on an image worker thread, on demand, and may be slow; the core caches what it gets.
     A plugin has at most one ``TrackSource``.
+
+    ``open_seekable(source_key)`` (optional, ``None`` when not given) resolves a track into a
+    ``PlayableSource`` that the player can seek in. The core calls it on a job thread when the
+    user seeks in a track whose stream is not seekable yet (for example a transcode that the
+    server is still writing); the player then reloads that source at the chosen position. It may
+    wait, but it must return or raise within about 30 seconds. Raising gives a notice and the
+    track plays on as before.
+
+    ``write_tags(source_key, changes)`` (optional, ``None`` when not given) writes tags into the
+    file the plugin keeps for the track, on a **job thread**. ``changes`` maps the editable
+    metadata fields (``title``, ``album``, ``genre``, ``date``, ``comment``, ``track_number``,
+    ``bpm``, ``key``; not ``artist``) to text, and ``None`` removes the tag: the same names and
+    values the core metadata editor writes into a file. When the plugin offers it, the info tab
+    makes the fields of that track editable and Save calls it with the changed fields only. On
+    success the plugin stores the track again (``TrackSourceAccess.upsert``), which refreshes the
+    lists. It raises an exception with a readable sentence on failure; the core shows that
+    sentence as the editor shows a write error, and the tags are unchanged.
+
+    ``rename(source_key, new_name)`` (optional, ``None`` when not given) renames the file the
+    plugin keeps for the track, on a **job thread**. ``new_name`` is the name without its
+    extension (the core refuses a name with a folder separator before the call); the plugin keeps
+    the folder and the extension. The core's rename dialog offers it for such a track. It raises
+    an exception with a readable sentence on failure, and the name is unchanged then. The plugin
+    stores the track again with the new name, as for ``write_tags``.
+
+    A plugin has at most one ``TrackSource``.
     """
 
     open: Callable[[str], PlayableSource]
     cover: Callable[[str], bytes | None] | None = None
+    open_seekable: Callable[[str], PlayableSource] | None = None
+    write_tags: Callable[[str, Mapping[str, str | None]], None] | None = None
+    rename: Callable[[str, str], None] | None = None
 
 
 # ------------------------------------------------- track availability (plan 125.3)

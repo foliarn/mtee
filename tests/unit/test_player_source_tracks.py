@@ -134,6 +134,9 @@ class _Opener:
             raise SourceOpenError(f"Remote could not open this track: {found}")
         return found
 
+    def open_seekable(self, plugin_id: str, source_key: str) -> PlayableSource:
+        return self.open(plugin_id, source_key)
+
     def plugin_title(self, plugin_id: str) -> str:
         return "Remote" if plugin_id == "remote" else plugin_id
 

@@ -16,12 +16,17 @@ Item {
     // older behaviour of saving when a field is left.
     readonly property bool drafting: !!editor && typeof editor.stageField === "function"
     readonly property bool hasChanges: drafting && editor.hasChanges
+    // The demo has no metadata editor, so its save state is false rather than undefined.
+    readonly property bool canSave: !!editor && editor.canSave === true
     readonly property bool saving: workspace.saveState === "saving"
 
     function recoveryForSelection() {
-        if (info.workspace.metadataEditable === false)
+        if (info.workspace.metadataEditable === false || !info.editor)
             return []
-        return info.workspace.metadataEditor.recoveryOperations.filter(function(operation) {
+        var operations = info.editor.recoveryOperations
+        if (!operations)
+            return []
+        return operations.filter(function(operation) {
             return operation.situation === "inspection_failed"
                 || info.selection.indexOf(operation.trackId) >= 0
         })
@@ -31,7 +36,7 @@ Item {
 
     Shortcut {
         sequence: StandardKey.Save
-        enabled: info.visible && info.hasChanges && info.editor.canSave
+        enabled: info.visible && info.hasChanges && info.canSave
         onActivated: info.editor.saveChanges()
     }
 
@@ -138,6 +143,17 @@ Item {
             }
 
             SectionLabel { visible: info.workspace.metadataEditable !== false; text: "Tags" }
+
+            Text {
+                // A track a plugin provides has no file here: its tags show, locked, with the provider.
+                visible: info.workspace.metadataEditable !== false && !!info.first.sourceProvider
+                text: "Provided by " + (info.first.sourceProvider || "")
+                width: body.width
+                wrapMode: Text.WordWrap
+                color: Theme.textSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+            }
             SectionLabel { visible: info.workspace.metadataEditable === false; text: "Metadata (read-only)" }
 
             Repeater {
@@ -158,8 +174,8 @@ Item {
 
                         ArtistField {
                             editor: info.editor
-                            editable: slot.modelData.editable
-                            reason: slot.modelData.reason
+                            editable: slot.modelData.editable ?? true
+                            reason: slot.modelData.reason ?? ""
                         }
                     }
 
@@ -171,8 +187,8 @@ Item {
                             label: slot.modelData.label
                             value: slot.modelData.value
                             mixed: slot.modelData.mixed
-                            editable: slot.modelData.editable
-                            reason: slot.modelData.reason
+                            editable: slot.modelData.editable ?? true
+                            reason: slot.modelData.reason ?? ""
                             multiline: slot.modelData.key === "comment"
                             dirty: info.drafting && info.editor.dirtyFields.indexOf(slot.modelData.key) >= 0
                             error: info.drafting ? (info.editor.fieldErrors[slot.modelData.key] || "") : ""
@@ -345,8 +361,8 @@ Item {
                 implicitHeight: 28
                 kind: "primary"
                 text: info.saving ? "Saving…" : "Save"
-                enabledAction: info.editor.canSave && !info.saving
-                tip: info.editor.canSave ? "Save (Ctrl+S)" : "Fix the highlighted fields to save"
+                enabledAction: info.canSave && !info.saving
+                tip: info.canSave ? "Save (Ctrl+S)" : "Fix the highlighted fields to save"
                 onClicked: info.editor.saveChanges()
             }
 
@@ -368,7 +384,7 @@ Item {
             }
 
             TextButton {
-                visible: info.workspace.canUndoSave
+                visible: info.workspace.canUndoSave === true
                 implicitHeight: 28
                 kind: "ghost"
                 text: "Undo"

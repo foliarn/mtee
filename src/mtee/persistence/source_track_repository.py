@@ -7,13 +7,16 @@ mapping ``(plugin_id, source_key) -> track_id`` and the display metadata. It nev
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 
-from mtee.domain.metadata import MetadataSnapshot
-from mtee.domain.source_tracks import SourceTrack, SourceTrackEntry
+from mtee.domain.source_tracks import (
+    SourceTrack,
+    SourceTrackEntry,
+    encode_stored,
+    track_from_stored,
+)
 from mtee.domain.tracks import TrackId
 from mtee.persistence.database import Database
 
@@ -22,7 +25,7 @@ __all__ = ["SourceTrackRepository"]
 
 def _encode(track: SourceTrack) -> str:
     """Return the stored form of the display metadata of ``track``."""
-    return json.dumps(track.snapshot().to_dict(), ensure_ascii=False, sort_keys=True)
+    return encode_stored(track)
 
 
 class SourceTrackRepository:
@@ -155,18 +158,18 @@ class SourceTrackRepository:
             )
             .fetchall()
         )
-        return [
-            SourceTrackEntry(
-                track_id=str(row["track_id"]),
-                track=SourceTrack.from_snapshot(
-                    str(row["source_key"]),
-                    MetadataSnapshot.from_dict(json.loads(str(row["metadata_json"]))),
-                    str(row["album_artist"]),
-                ),
-                available=bool(row["available"]),
+        entries: list[SourceTrackEntry] = []
+        for row in rows:
+            entries.append(
+                SourceTrackEntry(
+                    track_id=str(row["track_id"]),
+                    track=track_from_stored(
+                        str(row["source_key"]), str(row["metadata_json"]), str(row["album_artist"])
+                    ),
+                    available=bool(row["available"]),
+                )
             )
-            for row in rows
-        ]
+        return entries
 
     def origin(self, track_id: str) -> tuple[str, str] | None:
         """Return ``(plugin_id, source_key)`` of a track that has no file, else ``None``."""

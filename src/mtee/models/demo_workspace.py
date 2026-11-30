@@ -561,6 +561,10 @@ class DemoWorkspace(QObject):
     def playingSourceKind(self) -> str:
         return self._source.partition(":")[0]
 
+    @Property(str, notify=playbackChanged)
+    def playingSourceKindLabel(self) -> str:
+        return "playlist" if self._source.partition(":")[0] == "playlist" else "folder"
+
     @Property(bool, notify=playbackChanged)
     def isPlaying(self) -> bool:
         return self._is_playing

@@ -108,8 +108,7 @@ Item {
                             Text {
                                 id: tabLabel
                                 anchors.verticalCenter: parent.verticalCenter
-                                // The first tab starts on the heading left edge; the others keep a 12 px gap.
-                                x: tabItem.index === 0 ? 0 : 12
+                                // Every tab starts at its own left edge and keeps the same 24 px to the next.
                                 text: tabItem.modelData.label.toUpperCase()
                                 color: !tabItem.offered ? Theme.textMuted
                                     : tabItem.current || tabMouse.containsMouse ? Theme.textPrimary

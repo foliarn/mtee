@@ -197,7 +197,9 @@ WindowSurface {
             // load, so a page that does not declare it gets no warning about an unknown property.
             onLoaded: {
                 item.tab = Qt.binding(() => group.activeTab)
-                item.groupId = group.groupId
+                // A page that does not declare groupId reads it as undefined: it is not set on it.
+                if (item.groupId !== undefined)
+                    item.groupId = group.groupId
             }
         }
     }

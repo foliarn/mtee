@@ -100,9 +100,16 @@ def format_info_fields_read_only(track: dict[str, Any]) -> list[dict[str, str]]:
     ]
 
 
+# The rows a track without a file adds: what its server item carries and a file does not show.
+_INFO_SOURCE_FIELDS = (
+    ("Album artist", "albumArtist"),
+    ("Bit depth", "bitsPerSample"),
+    ("Channels", "channels"),
+    ("ISRC", "isrc"),
+)
+
+
 def format_info_file_fields(track: dict[str, Any]) -> list[dict[str, str]]:
     """Format single track file technical details for the inspection panel."""
-    return [
-        {"label": label, "value": str(track.get(key, "") or "—")}
-        for label, key in _INFO_FILE_FIELDS
-    ]
+    keys = _INFO_FILE_FIELDS + (_INFO_SOURCE_FIELDS if track.get("sourcePluginId") else ())
+    return [{"label": label, "value": str(track.get(key, "") or "—")} for label, key in keys]

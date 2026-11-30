@@ -156,6 +156,9 @@ core is reachable from it.
 | `run_on_gui(fn)` | Runs `fn()` on the graphical thread, after the current event: a queued call, also when called from the graphical thread. Any thread. A `fn` that raises is logged under the plugin's logger. |
 | `open_dialog(dialog_id, ref)` | Opens one of the plugin's `PluginDialog` as a modal popup over the window. Any thread. `ref` is handed to the dialog's QML. |
 | `open_tab(kind, ref)` | Opens, or focuses when it is already open, a tab of one of the plugin's own `TabKind` (`kind` starts with `<plugin_id>.`, another is refused and logged). Any thread; the tab opens on the graphical thread. |
+| `open_plugin_page(tab="")` | Opens the plugin's detail page in Plugins on one of its `SettingsPage` (`tab` is the `page_id`); `""` opens About. An unknown `tab` opens About and is logged. Any thread; the page opens on the graphical thread. |
+| `likes` | `liked_ids()`, `set_liked(track_ids, liked)` and `subscribe(callback)`: the liked tracks, with the rules of the interface's Like, see "Likes". Same error as the optional capabilities when absent. |
+| `profile` | `display_name()`, `avatar()`, `set_avatar(data, extension)` and `subscribe(callback)`: the display name and the avatar picture of the profile, see "Profile". Same error as the optional capabilities when absent. |
 | `play_log`, `track_data`, `synced_settings`, `database_snapshot` | The optional store capabilities for sync, see "Store access for sync". A context built without them raises `CapabilityUnavailableError` at the first call. |
 | `track_sources` | Stores the tracks the plugin provides without a file (`upsert`, `remove`, `list`, and the optional `adopt`), see "Track sources". Same error when absent. |
 | `availability_changed` | `availability_changed(track_ids)`: asks the core to read `TrackAvailability` again for those tracks, or for every track with `None`, see "Track availability". Any thread. |
@@ -279,6 +282,15 @@ gets all of them; the Plugins view shows nothing more for them.
   more tracks than `limit`. The batch lists each track once, in the order of its first change, and
   an unchanged track is never listed. A cursor the core did not give, such as one from before a
   restore of the database, raises `ValueError`: start again from `None`. Any thread.
+- **`waveforms`** (`WaveformAccess`, optional, `API_VERSION` stays 1). The waveform of a track that the
+  waveform view draws: `read(track_id)` returns `TrackWaveform` (`duration_us`, `points`) or `None`;
+  `store(track_id, waveform)` keeps one for a track of the library, local or a source track of any
+  plugin, and the view shows it on its next read (a source track with none shows "No waveform yet.").
+  `points` is the core's own stored bytes: 1200 little-endian `<hhH` records (minimum, maximum, RMS),
+  see `mtee.domain.waveform`; `store` raises `ValueError` for other bytes and `LookupError` for an
+  unknown track. `changed_since(cursor)` lists the tracks whose waveform was stored or computed at or
+  after `cursor` (text, `None` for all) and the cursor to keep. A stored waveform replaces the one
+  kept before. Any thread.
 - **`synced_settings`** (`SyncedSettings`). The core decides which settings may travel:
   `mtee.plugins.synced_settings.SYNCED_SETTINGS` (rule and exclusions are written there). Today:
   `playback/normalization`, `profile/display_name`, `playlists/columns`, `plugins.enabled`. `keys`
@@ -298,6 +310,33 @@ gets all of them; the Plugins view shows nothing more for them.
   (`RuntimeError`): submit them with `context.jobs`. The copy holds the whole library data; treat it
   as private.
 
+### Likes
+
+`context.likes` (`LikesAccess`, an optional capability, `API_VERSION` stays 1) reads and sets the
+liked tracks. `liked_ids()` returns the ids of the liked library tracks, source tracks included.
+`set_liked(track_ids, liked)` uses the rules of the interface's Like (a track whose musical identity
+is liked already counts as liked; an unlike clears that identity), is idempotent, raises
+`LookupError` for an unknown track before writing anything, and refreshes the playlist views as a
+like in the interface does. `subscribe(callback)` calls `callback()` on the graphical thread after
+any like change, from the interface or a plugin, and returns the function that stops it; read the
+likes again in the callback. Any thread; a call waits for a running playlist operation.
+
+### Profile
+
+`context.profile` (`ProfileAccess`, an optional capability, `API_VERSION` stays 1) reads and sets the
+profile of this MTEE: one profile, one display name and one avatar picture. `display_name()` returns
+the name written on the playlists, or `""`. `avatar()` returns the bytes of the picture the Profile
+page shows, or `None` when there is none. `set_avatar(data, extension)` stores a picture as the
+avatar, as the Profile page does when the user picks an image: `extension` is `png`, `jpg`, `jpeg` or
+`webp` (a leading dot is allowed), and `data` is at most 5 MB. Another extension, a larger picture, or
+bytes that are not an image of that kind raise `ValueError`, and the avatar stays as it was.
+`avatar()` and `set_avatar` read and write files: job thread only (`RuntimeError` on the graphical
+thread). `subscribe(callback)` calls `callback()` on the graphical thread after the avatar or the
+display name changed, by the user or by a plugin, and returns the function that stops the calls; read
+the profile again in the callback. `display_name()` and `subscribe` work from any thread.
+
+A plugin that has an account shows it on the Profile page with a `ProfileSection` (see section 7).
+
 ### Track sources
 
 An optional capability (`API_VERSION` stays 1) for a plugin that provides tracks which have **no
@@ -310,7 +349,16 @@ and on nothing else, from any thread:
 
 - `upsert(tracks) -> {source_key: track_id}` stores `SourceTrack` values (`source_key`, `title`,
   `artists`, `album`, `album_artist`, `track_number`, `duration_us`, `genre`, `year`; `artists` and
-  `genre` take one string or several). The first time a key is stored, the core gives it a normal
+  `genre` take one string or several). The technical details are optional and default to unknown:
+  `format` (the file extension or container, for example `flac`), `codec` (text), `bitrate_kbps`,
+  `sample_rate_hz`, `bit_depth`, `channels` and `size_bytes` (whole numbers, zero or more, or `None`).
+  They show in the fullscreen details of the track like those of a file (format, bitrate, sample
+  rate, bit depth, size); channels are stored and handed to the interface as `channels`. Rows stored
+  before these fields read back with them unknown. The tags `bpm`, `key`, `comment` and `isrc`
+  (text; `isrc` a 12-character ISRC, or empty) complete the snapshot the info panel shows, read only.
+  `file_name`, `folder` (the folder path on the plugin's side, display only), `created_utc` and
+  `modified_utc` (ISO 8601 date and time, or empty) fill the Filename, folder and Date created /
+  Date modified columns. All of them are optional and empty by default. The first time a key is stored, the core gives it a normal
   `track_id`, a per-machine UUID like any other. The id never changes for that key, not after
   `remove`, not after a restart. Calling `upsert` again with the same values changes nothing (it is
   idempotent and announces nothing); with other values it replaces the metadata under the same id.
@@ -379,6 +427,30 @@ normal library track with another `track_id`. To keep the same `track_id`, it at
 - `cover(source_key) -> bytes | None` (optional) returns the bytes of a PNG or JPEG cover, or
   `None`. It runs on an image worker thread when the interface asks for the picture and may be slow;
   the core caches a cover it got. A function that raises gives the usual placeholder.
+- `open_seekable(source_key) -> PlayableSource` (optional, `TrackSource(open_seekable=...)`) is for a
+  stream that cannot be sought yet, for example a transcode the server is still writing. When the
+  user seeks in such a track (seek bar, waveform, keyboard), the core calls it on a job thread, then
+  loads the returned source in the player at the target position, in the same listening (the play
+  log does not change, the pause state and the queue stay). A source that is seekable returns as
+  `open` does, for example a stream URL that answers `Range`, or a complete local file. It may wait,
+  but must return or raise within about 30 seconds. Seeks made meanwhile coalesce to the last one,
+  and the seek bar shows the target. A raise gives a notice that names the plugin and the track plays
+  on. Without `open_seekable`, a seek in a stream that cannot seek is not done, and the notice says so.
+  The duration of a track that the player does not know yet is the duration of its `SourceTrack`.
+- `write_tags(source_key, changes)` (optional, `TrackSource(write_tags=...)`) writes tags into the file
+  the plugin keeps for the track, on a job thread. `changes` maps the editable fields (`title`,
+  `album`, `genre`, `date`, `comment`, `track_number`, `bpm`, `key`) to text, `None` removes the tag:
+  the names and values the core metadata editor writes into a file (`artist` is not sent). When it is
+  offered, the info tab makes that track's fields editable (no "Provided by" lock), and Save calls it
+  with the changed fields only. The plugin stores the track again with `context.track_sources.upsert`
+  so the lists show the new tags. A raise with a readable sentence is shown as a save error, and the
+  tags stay as they were.
+- `rename(source_key, new_name)` (optional, `TrackSource(rename=...)`) renames the file the plugin
+  keeps for the track, on a job thread. `new_name` is the name without its extension; the core refuses
+  a name with a folder separator before the call, and the plugin keeps the folder and the extension.
+  When it is offered, the rename dialog works for the track and calls it. A raise with a readable
+  sentence is shown on the message line, and the name stays. Without the two hooks the tags stay
+  read-only and the rename is refused, as before.
 
 **Errors.** When `open` raises, returns something else than a `PlayableSource`, or the player cannot
 open what it returned (for example the server answers 401), the player shows an error that names the
@@ -449,9 +521,18 @@ names a core QML type in it. Icons are icon names of the core (`music`, `repeat`
 - `TabKind(kind, title_fn, content, header=None, backend=None, icon="playlists")`: an editor tab
   kind named `<plugin_id>.<name>`. `title_fn(ref)` gives the tab title. `content` is either a
   function `ref -> [TrackListRow]`, which the core shows with its own track list (search, sort,
-  selection, queue, context menu), or the `Path` of a QML file (see below). `header(ref)`
-  returns a `TabHeader(title, kind_label, description, creator, meta)` for a track list tab.
-  Tabs of a plugin that is absent are not restored.
+  selection, queue, context menu), a `LibraryTracks`, or the `Path` of a QML file (see below).
+  `header(ref)` returns a `TabHeader(title, kind_label, description, creator, meta)` for a track
+  list tab. Tabs of a plugin that is absent are not restored.
+- `LibraryTracks(track_ids)` (plan 143, E1): `content` of a `TabKind` that shows its tracks in the
+  **local folder view**, the one of an Explorer folder: its columns, sort, column menu, filters,
+  search, selection and context menu. `track_ids(ref)` runs on a job thread and returns the library
+  track ids of the ref, in any order; they may be source tracks of the plugin ("Track sources"),
+  read through the library like a folder's tracks. The heading of the view takes `kind_label`,
+  `title` and `meta` of the `header(ref)` of the tab when a `header` is given (the other fields are
+  not drawn there); otherwise it is the folder heading. Plugin columns are not offered in it, as in
+  Explorer folder lists. Opened with `context.open_tab` like any `TabKind`. The API stays version 1:
+  the form is added to `TabKind.content`, and a `TabKind` with a function or a `Path` is unchanged.
 - `TrackListRow(row_id, title, artist="", album="", duration_seconds=0.0, track_id="", data={})`:
   a row of a plugin track list. An empty `track_id`, or a track whose file is not readable,
   makes an **unavailable row**: greyed out cell by cell, never played, skipped by Play,
@@ -487,6 +568,11 @@ names a core QML type in it. Icons are icon names of the core (`music`, `repeat`
   identifier, or the plugin's tab kind and its ref). Columns receive the same row.
 - `SettingsPage(page_id, label, content, backend=None)`: a tab of the plugin's own page, after
   About, shown while the plugin runs (plan 138). It is not in Settings. `content` is a QML file.
+- `ProfileSection(section_id, title, content, backend=None)`: a block of the Profile page, under the
+  listening statistics, shown while the plugin runs (remote plan 143). `title` is its heading;
+  `content` is a QML file given `workspace` and `backend`, like a Settings page. A plugin declares at
+  most one. It shows the plugin's account, for example its server and user, not a setting. See
+  "Profile" for the avatar and the name.
 - `StartupTask(task_id, run)`: submitted as a hidden job once the plugin is registered. `run`
   is a job task.
 - `WaitingItems(section_id, title, model, run, dismiss)`: a group of the notifications bell
@@ -518,8 +604,8 @@ names a core QML type in it. Icons are icon names of the core (`music`, `repeat`
   cancelled, replaced by a newer one or interrupted is not announced. Nothing is called for a
   plugin that is off or unloaded. A `callback` that raises is caught, logged and announced once.
 - `DeleteChoices(offer, run)`: extra choices in the Recycle Bin confirmation, see "Delete choices".
-- `TrackSource(open, cover=None)`: how the player opens, and the interface draws the cover of, the
-  tracks stored with `context.track_sources`; at most one per plugin, see "Track sources". `open`
+- `TrackSource(open, cover=None, open_seekable=None, write_tags=None, rename=None)`: how the player opens, and the interface draws the cover of, the
+  tracks stored with `context.track_sources`, and optionally how their tags and name are changed; at most one per plugin, see "Track sources". `open`
   runs on a job thread and `cover` on an image thread.
 - `TrackAvailability(status)`: which tracks are not on this device, for the filter "Hide tracks not
   on this device"; see "Track availability". At most one per plugin.
@@ -662,7 +748,10 @@ after loading, so every binding must work while a property is still unset:
 - a **dialog file** receives `workspace`, `backend`, `ref` and `dialog` (see `PluginDialog`);
 - a **Settings page file** receives `workspace` and `backend`. It is a tab of the plugin's page;
   its root fills the width of the page. A page file that does not load shows "This page could not
-  be loaded." on its tab.
+  be loaded." on its tab;
+- a **Profile section file** receives `workspace` and `backend`. It is drawn under the title of its
+  `ProfileSection` on the Profile page. A file that does not load shows "This section could not be
+  loaded." in its place.
 
 Components of `Mtee` for a Settings page, all taking the width of their parent:
 
@@ -881,8 +970,8 @@ copies. The finder is removed when the plugins are unloaded.
 ## 12. Marketplace
 
 MTEE reads its plugin list from `index.json` in the `foliarn/mtee-plugins` repository
-(`INDEX_URL` in `src/mtee/plugins/marketplace.py`). The list is read only when the Marketplace
-opens or on "Check again", never in the background. Its format is `schema: 1` with
+(`INDEX_URL` in `src/mtee/plugins/marketplace.py`). The list is read silently when the Plugins view
+opens and when a list is added, never in the background; a failed read is shown in the view. Its format is `schema: 1` with
 `plugins: [{id, title, description, author, homepage, licence, uses_network, versions:
 [{version, api_version, python, platform, url, sha256, size, released}]}]`. A malformed entry is
 skipped and logged; a malformed list is one readable error.
@@ -917,14 +1006,14 @@ The Plugins view is the tool window at the foot of the left bar, with the plugin
   `<data-dir>/plugin-data/<id>/`.
 - **Marketplace** lists the plugins of the plugin list in the same list. Running plugins come first,
   then the other installed plugins, then the plugins only a list offers; each group by name. It is
-  read when the view shows it, and again on **Check again**; the read is silent (no balloon, no
-  Tasks entry), and a list that fails is shown in the view. Install and Update download the package, check its
+  read silently when the view opens (no balloon, no Tasks entry), and a list that fails is shown
+  in the view, with its reason (the view has no retry button; adding a list reads the lists again). Install and Update download the package, check its
   SHA-256 against the list, and then show the same warning as a local file.
 - **Install from file** takes a `.mteeplugin` file. The warning names the plugin, its author,
   version and size, and says that a plugin runs with full access to the computer. Install only
   plugins you trust.
 - **Open plugins folder** opens `<data-dir>/plugins/` in Explorer.
-- **Marketplaces…** (in the footer, next to **Check again**) opens the Marketplaces tab (tab kind
+- **Marketplaces…** (in the footer) opens the Marketplaces tab (tab kind
   `marketplaces`, plan 138.3). There the plugin lists are added, switched off and removed; the
   official list can only be switched off. Before plan 138 these lists were in Settings > Plugins.
 

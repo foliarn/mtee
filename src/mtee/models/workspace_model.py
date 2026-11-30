@@ -158,6 +158,7 @@ from mtee.services.jobs import JobContext, JobService
 from mtee.services.library_scanner import LibraryScanner
 from mtee.services.metadata_reader import MetadataReader
 from mtee.services.platform.shell_reveal import WindowsShellReveal
+from mtee.services.track_sources import SourceTagAccess
 
 if TYPE_CHECKING:
     from mtee.domain.artist_index import ArtistEntry, ArtistIndex
@@ -227,6 +228,8 @@ class WorkspaceModel(QObject):
     sessionWriteFinished = Signal(object, object)
     playlistCreationRequested = Signal(list)
     renameFileRequested = Signal(str, str)
+    # A message from a job thread (a plugin's rename or tag write), shown on the message line.
+    _sourceMessage = Signal(str)
     enqueuePrepared = Signal(int, object)
     artistsChanged = Signal()
     artistProfilesChanged = Signal()
@@ -268,6 +271,8 @@ class WorkspaceModel(QObject):
         self._plugins_view: PluginsViewModel | None = None
         self._trash_model: TrashModel | None = None
         self._file_move_model: FileMoveModel | None = None
+        self._source_tags: SourceTagAccess | None = None
+        self._sourceMessage.connect(self._set_message)
         self._analysis_model: AnalysisModel | None = None
         self._analysis_settings: AnalysisSettingsModel | None = None
         self._playback_settings: PlaybackSettingsModel | None = None
@@ -832,6 +837,17 @@ class WorkspaceModel(QObject):
     def playingSourceKind(self) -> str:
         return self._player.playing_source_kind_value() if self._player is not None else ""
 
+    @Property(str, notify=playbackChanged)
+    def playingSourceKindLabel(self) -> str:
+        """What the playing queue is, for "Playing from …": a plugin tab says its own kind label."""
+        source = self._player.playing_source_value() if self._player is not None else ""
+        kind, _, reference = source.partition(":")
+        if self._plugin_ui.is_plugin_kind(kind):
+            return str(self._plugin_ui.tabHeader(kind, reference)["kindLabel"] or "Playlist")
+        if kind == "playlist":
+            return "playlist"
+        return "folder"
+
     @Property(bool, notify=playbackChanged)
     def isPlaying(self) -> bool:
         return self._player.is_playing_value() if self._player is not None else False
@@ -998,6 +1014,23 @@ class WorkspaceModel(QObject):
             identities,
             model.rows_snapshot() if model else None,
         )
+
+    @Slot(str, result=bool)
+    def trackHasFile(self, track_id: str) -> bool:
+        """Whether a track has a file on this computer; a source track of a plugin has none."""
+        identity = str(track_id)
+        return bool(identity) and self._library.source_origin(identity) is None
+
+    @Slot(str, result=bool)
+    def canRenameTrack(self, track_id: str) -> bool:
+        """Whether Rename is offered: a file here, or a source track whose plugin can rename it."""
+        identity = str(track_id)
+        if not identity:
+            return False
+        origin = self._library.source_origin(identity)
+        if origin is None:
+            return True
+        return self._source_tags is not None and self._source_tags.supports_rename(origin[0])
 
     @Slot(str, result=bool)
     def isLiked(self, track_id: str) -> bool:
@@ -1730,6 +1763,10 @@ class WorkspaceModel(QObject):
         model.folderChanged.connect(self._on_folder_changed)
         model.noticeRaised.connect(self._set_message)
 
+    def attach_source_tags(self, tags: SourceTagAccess) -> None:
+        """Let the tracks of plugins that offer ``rename`` be renamed by their plugin."""
+        self._source_tags = tags
+
     def attach_plugin_host(self, host: PluginHost) -> None:
         """Show the notices of the plugins on the message line."""
         host.setParent(self)
@@ -1737,6 +1774,7 @@ class WorkspaceModel(QObject):
         host.uiRefreshRequested.connect(self._plugin_ui.refresh)
         host.dialogRequested.connect(self._plugin_ui.open_dialog)
         host.tabRequested.connect(self.openPluginTab)
+        host.pluginPageRequested.connect(self.openPluginPage)
         host.availabilityChanged.connect(self._on_availability_changed)
         host.attach_status_bar(self._status_bar)
 
@@ -1791,6 +1829,15 @@ class WorkspaceModel(QObject):
         self.layoutChanged.emit()
         self._persist()
 
+    @Slot(str, str)
+    def openPluginPage(self, plugin_id: str, tab: str) -> None:
+        """Open the plugin's detail page in Plugins on its Settings page ``tab`` ("" is About)."""
+        title = self._plugin_ui.plugin_title(plugin_id)
+        if not title:
+            return
+        self._plugin_ui.request_page(plugin_id, tab)
+        self.openPluginDetail(plugin_id, title)
+
     def register_plugins(
         self, plugins: Sequence[LoadedPlugin], settings: SettingsRepository | None
     ) -> None:
@@ -1831,7 +1878,7 @@ class WorkspaceModel(QObject):
         """A plugin's data changed: the open playlists and plugin lists read their rows again."""
         for tab_id, state in self._tab_states.items():
             kind = state.get("kind")
-            if kind == "playlist" or self._plugin_ui.is_track_list_kind(str(kind)):
+            if kind == "playlist" or self._is_plugin_list_kind(str(kind)):
                 self._scan_coordinator.mark_tab_dirty(tab_id)
         self._refresh_timer.start()
 
@@ -1879,6 +1926,16 @@ class WorkspaceModel(QObject):
         """Ask the window for the new name of a track's file (``renameFileRequested``)."""
         source = self._library.source_record(str(track_id))
         if source is None:
+            origin = self._library.source_origin(str(track_id))
+            if (
+                origin is not None
+                and self._source_tags is not None
+                and self._source_tags.supports_rename(origin[0])
+            ):
+                record = self._library.source_track(str(track_id))
+                stem = Path(record.file_name).stem if record is not None else ""
+                self.renameFileRequested.emit(str(track_id), stem)
+                return
             self._set_message(
                 self._library.non_file_refusal(str(track_id), "renamed")
                 or "This file is no longer in the library."
@@ -1894,10 +1951,48 @@ class WorkspaceModel(QObject):
         not be the name of another file of the folder; a refusal is shown on the message line
         and nothing changes on disk.
         """
+        origin = self._library.source_origin(str(track_id))
+        if origin is not None:
+            self._rename_source_track(str(track_id), origin, str(new_base_name))
+            return
         if self._file_move_model is None:
             self._set_message("Renaming files is not available.")
             return
         self._file_move_model.rename_track(str(track_id), str(new_base_name))
+
+    def _rename_source_track(
+        self, track_id: str, origin: tuple[str, str], new_base_name: str
+    ) -> None:
+        """Rename a track that has no file here: its plugin renames the file, as a job.
+
+        The name keeps the extension (the plugin adds it). A name with a folder separator is
+        refused here; the plugin answers any other refusal, shown on the message line.
+        """
+        tags = self._source_tags
+        if tags is None or not tags.supports_rename(origin[0]):
+            self._set_message(
+                self._library.non_file_refusal(track_id, "renamed")
+                or "This track cannot be renamed."
+            )
+            return
+        name = new_base_name.strip()
+        if not name or "/" in name or "\\" in name:
+            self._set_message("Enter a file name without a folder separator.")
+            return
+        plugin_id, source_key = origin
+
+        def task(context: JobContext) -> None:
+            try:
+                tags.rename(plugin_id, source_key, name)
+            except Exception as error:
+                self._sourceMessage.emit(str(error))
+                return
+            self._sourceMessage.emit(f"Renamed the track to “{name}”.")
+
+        try:
+            self._jobs.submit(task, label="Rename track", summary=fixed("Track renamed"))
+        except RuntimeError as error:
+            self._set_message(str(error))
 
     @Slot(object)
     def _on_tracks_renamed(self, _renamed: object) -> None:
@@ -2052,7 +2147,7 @@ class WorkspaceModel(QObject):
             model = TrackListModel(self)
             model.set_hidden_ids(self._availability.remote_ids)
             self._track_models[model_key] = model
-        if kind in {"folder", "playlist", "artist"} or self._plugin_ui.is_track_list_kind(kind):
+        if kind in {"folder", "playlist", "artist"} or self._is_plugin_list_kind(kind):
             self._request_track_rows(model_key, tab_id, group, kind, ref, sort_key, ascending)
         else:
             model.replace([])
@@ -2087,6 +2182,7 @@ class WorkspaceModel(QObject):
                 self._jobs.cancel(JobId.parse(previous_job))
         # Read on the GUI thread, before the job starts: the job never reads the preferences.
         plugin_list = self._plugin_ui.is_track_list_kind(kind)
+        library_list = self._plugin_ui.is_library_list_kind(kind)
         add_play_stats = kind != "playlist" and not plugin_list and self._needs_play_stats(sort_key)
         # The index is read here, on the graphical thread, and the job gets its own copy.
         artist_ids = self._artist_track_ids(ref) if kind == "artist" else []
@@ -2100,6 +2196,9 @@ class WorkspaceModel(QObject):
                 rows = self._plugin_ui.decorate(
                     self._plugin_ui.track_rows(kind, ref, self._library.track), kind, ref
                 )
+            elif library_list:
+                # A plugin's LibraryTracks tab: its ids are read through the library, like a folder.
+                rows = self._library.tracks_by_ids(self._plugin_ui.library_track_ids(kind, ref))
             elif kind == "artist":
                 rows = self._artist_rows(artist_ids)
             else:
@@ -2929,6 +3028,7 @@ class WorkspaceModel(QObject):
     def toolWindows(self) -> ToolWindowRegistry:
         return self._tool_windows
 
+    @Slot(str)
     @Slot(str, bool)
     def openToolWindow(self, window_id: str, below: bool = False) -> None:
         """Show a tool window in its dock; ``below`` stacks it under the window shown first."""
@@ -3645,6 +3745,12 @@ class WorkspaceModel(QObject):
         kind = tab_id.partition(":")[0]
         return kind if self._plugin_ui.is_track_list_kind(kind) else ""
 
+    def _is_plugin_list_kind(self, kind: str) -> bool:
+        """Whether a plugin gives the rows of ``kind``: a track list or a LibraryTracks tab."""
+        return self._plugin_ui.is_track_list_kind(kind) or self._plugin_ui.is_library_list_kind(
+            kind
+        )
+
     @Slot(str, str)
     def setSort(self, tab_id: str, key: str) -> None:
         if key not in _COLUMN_KEYS and not self._plugin_ui.has_column(key):
@@ -4019,6 +4125,10 @@ class WorkspaceModel(QObject):
         self.playTrack(track_id, source, rows)
 
     def _playback_source_title(self, source: str, track: dict[str, Any]) -> str:
+        # A plugin tab (a server folder) is named by its tab, not by the track played first.
+        kind, _, reference = source.partition(":")
+        if self._plugin_ui.is_plugin_kind(kind):
+            return self._plugin_ui.tab_title(kind, reference)
         return format_playback_source_title(
             source=source,
             track=track,
@@ -4242,9 +4352,7 @@ class WorkspaceModel(QObject):
             state = dict(self._tab_state(tab_id))
             state.update(self._group_tab_states.get((group_id, tab_id), {}))
             kind = str(state.get("kind", ""))
-            if kind not in {"folder", "playlist", "artist"} and not (
-                self._plugin_ui.is_track_list_kind(kind)
-            ):
+            if kind not in {"folder", "playlist", "artist"} and not self._is_plugin_list_kind(kind):
                 model.replace([])
                 continue
             self._track_tracker.invalidate_key(model_key)

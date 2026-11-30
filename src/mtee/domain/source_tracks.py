@@ -11,14 +11,16 @@ a file may be given such a row; ``require_file_track`` is the one check they sha
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from mtee.domain.metadata import MetadataSnapshot, TechnicalInfo
+from mtee.domain.metadata import MetadataSnapshot, TechnicalInfo, normalize_isrc
 
 __all__ = [
     "MAX_SOURCE_KEY_LENGTH",
@@ -26,12 +28,20 @@ __all__ = [
     "PlayableSource",
     "SourceTrack",
     "SourceTrackEntry",
+    "decode_stored",
+    "encode_stored",
     "is_non_file_row",
     "non_file_message",
     "row_is_available",
+    "stored_snapshot_text",
+    "timestamp_ns_of",
+    "track_from_stored",
 ]
 
 MAX_SOURCE_KEY_LENGTH = 512
+# The key under which a stored source track keeps the values MetadataSnapshot has no field for.
+_STORED_EXTRA_KEY = "source"
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MAX_TEXT_LENGTH = 2000
 _HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -89,14 +99,34 @@ def _texts(name: str, value: object) -> tuple[str, ...]:
     return tuple(text for item in value if (text := _text(name, item)))
 
 
+def timestamp_ns_of(text: str) -> int | None:
+    """Return the instant of an ISO 8601 text in nanoseconds since the epoch, or None.
+
+    A text without a time zone is taken as UTC; an empty or unreadable text gives None.
+    """
+    if not text:
+        return None
+    try:
+        instant = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if instant.tzinfo is None:
+        instant = instant.replace(tzinfo=UTC)
+    delta = instant - _EPOCH
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1_000
+
+
 @dataclass(frozen=True, slots=True)
 class SourceTrack:
     """The display metadata of one track a plugin provides, under the plugin's own key.
 
     ``source_key`` identifies the track within the plugin and never changes for it.
     ``artists`` and ``genre`` take a string for one value or a sequence for several.
-    ``duration_us`` is the length in microseconds (``0`` when unknown). The cover is not
-    part of this record: the plugin's ``TrackSource.cover`` provides it on demand.
+    ``duration_us`` is the length in microseconds (``0`` when unknown). ``bpm``, ``key``,
+    ``comment`` and ``isrc`` complete the tags. ``file_name`` and ``folder`` (the folder path on
+    the plugin's side, display only) and ``created_utc`` and ``modified_utc`` (ISO 8601) describe
+    the file the plugin keeps. The cover is not part of this record: the plugin's
+    ``TrackSource.cover`` provides it on demand.
     """
 
     source_key: str
@@ -108,6 +138,21 @@ class SourceTrack:
     duration_us: int = 0
     genre: tuple[str, ...] = ()
     year: int | None = None
+    format: str = ""
+    codec: str = ""
+    bitrate_kbps: int | None = None
+    sample_rate_hz: int | None = None
+    bit_depth: int | None = None
+    channels: int | None = None
+    size_bytes: int | None = None
+    bpm: str = ""
+    key: str = ""
+    comment: str = ""
+    isrc: str = ""
+    file_name: str = ""
+    folder: str = ""
+    created_utc: str = ""
+    modified_utc: str = ""
 
     def __post_init__(self) -> None:
         key = _text("source_key", self.source_key, required=True)
@@ -119,9 +164,28 @@ class SourceTrack:
         object.__setattr__(self, "album", _text("album", self.album))
         object.__setattr__(self, "album_artist", _text("album_artist", self.album_artist))
         object.__setattr__(self, "genre", _texts("genre", self.genre))
+        object.__setattr__(self, "format", _text("format", self.format))
+        object.__setattr__(self, "codec", _text("codec", self.codec))
+        for name in ("bpm", "key", "comment", "file_name", "folder"):
+            object.__setattr__(self, name, _text(name, getattr(self, name)))
+        isrc = _text("isrc", self.isrc)
+        normalized = normalize_isrc(isrc) if isrc else ""
+        if isrc and normalized is None:
+            raise ValueError("isrc must be a 12-character ISRC or empty")
+        object.__setattr__(self, "isrc", normalized or "")
+        for name in ("created_utc", "modified_utc"):
+            text = _text(name, getattr(self, name))
+            if text and timestamp_ns_of(text) is None:
+                raise ValueError(f"{name} must be an ISO 8601 date and time or empty")
+            object.__setattr__(self, name, text)
         for name, value in (
             ("track_number", self.track_number),
             ("year", self.year),
+            ("bitrate_kbps", self.bitrate_kbps),
+            ("sample_rate_hz", self.sample_rate_hz),
+            ("bit_depth", self.bit_depth),
+            ("channels", self.channels),
+            ("size_bytes", self.size_bytes),
         ):
             if value is not None and (type(value) is not int or value < 0):
                 raise ValueError(f"{name} must be a whole number, zero or more, or None")
@@ -129,24 +193,53 @@ class SourceTrack:
             raise ValueError("duration_us must be a whole number of microseconds, zero or more")
 
     def snapshot(self) -> MetadataSnapshot:
-        """Return the metadata in the type MTEE uses for the tags of a file."""
+        """Return the metadata in the type MTEE uses for the tags of a file.
+
+        The technical values use the same units as a file's tags: the bitrate in bits per second.
+        """
         return MetadataSnapshot(
             title=(self.title,) if self.title else (),
             artist=self.artists,
             album=(self.album,) if self.album else (),
             genre=self.genre,
             date=(str(self.year),) if self.year else (),
+            bpm=(self.bpm,) if self.bpm else (),
+            key=(self.key,) if self.key else (),
             track_number=(str(self.track_number),) if self.track_number else (),
-            technical=TechnicalInfo(duration_us=self.duration_us or None),
+            comment=(self.comment,) if self.comment else (),
+            isrc=self.isrc or None,
+            technical=TechnicalInfo(
+                duration_us=self.duration_us or None,
+                container=self.format,
+                codec=self.codec,
+                bitrate=self.bitrate_kbps * 1000 if self.bitrate_kbps else None,
+                sample_rate=self.sample_rate_hz or None,
+                bits_per_sample=self.bit_depth or None,
+                size_bytes=self.size_bytes or 0,
+            ),
         )
 
     @classmethod
     def from_snapshot(
-        cls, source_key: str, snapshot: MetadataSnapshot, album_artist: str = ""
+        cls,
+        source_key: str,
+        snapshot: MetadataSnapshot,
+        album_artist: str = "",
+        channels: int | None = None,
+        *,
+        file_name: str = "",
+        folder: str = "",
+        created_utc: str = "",
+        modified_utc: str = "",
     ) -> SourceTrack:
-        """Rebuild the record from what the core stored."""
+        """Rebuild the record from the core's stored values.
+
+        ``channels`` and the file values (``file_name``, ``folder``, the dates) are kept apart
+        from the snapshot, which has no field for them.
+        """
         year = snapshot.date[0] if snapshot.date else ""
         number = snapshot.track_number[0] if snapshot.track_number else ""
+        technical = snapshot.technical
         return cls(
             source_key=source_key,
             title=snapshot.title[0] if snapshot.title else "",
@@ -154,10 +247,84 @@ class SourceTrack:
             album=snapshot.album[0] if snapshot.album else "",
             album_artist=album_artist,
             track_number=int(number) if number.isdigit() else None,
-            duration_us=snapshot.technical.duration_us or 0,
+            duration_us=technical.duration_us or 0,
             genre=snapshot.genre,
             year=int(year) if year.isdigit() else None,
+            format=technical.container,
+            codec=technical.codec,
+            bitrate_kbps=(technical.bitrate or 0) // 1000 or None,
+            sample_rate_hz=technical.sample_rate or None,
+            bit_depth=technical.bits_per_sample or None,
+            channels=channels,
+            size_bytes=technical.size_bytes or None,
+            bpm=snapshot.bpm[0] if snapshot.bpm else "",
+            key=snapshot.key[0] if snapshot.key else "",
+            comment=" / ".join(snapshot.comment),
+            isrc=snapshot.isrc or "",
+            file_name=file_name,
+            folder=folder,
+            created_utc=created_utc,
+            modified_utc=modified_utc,
         )
+
+
+_STORED_TEXT_EXTRAS = ("file_name", "folder", "created_utc", "modified_utc")
+
+
+def encode_stored(track: SourceTrack) -> str:
+    """Return the stored form of a source track's metadata (the ``metadata_json`` of its row).
+
+    It is the tag snapshot of the track, plus the values the snapshot has no field for (the
+    ``channels``, the file name, the folder and the dates) under the key ``source``. The key is
+    left out when none of them is set. Rows stored before these values have none of them and read
+    back with those fields unknown.
+    """
+    data = track.snapshot().to_dict()
+    extra: dict[str, Any] = {}
+    if track.channels is not None:
+        extra["channels"] = track.channels
+    for name in _STORED_TEXT_EXTRAS:
+        if value := getattr(track, name):
+            extra[name] = value
+    if extra:
+        data[_STORED_EXTRA_KEY] = extra
+    return json.dumps(data, ensure_ascii=False, sort_keys=True)
+
+
+def _split_stored(text: str) -> tuple[MetadataSnapshot, dict[str, Any]]:
+    raw: dict[str, Any] = json.loads(text)
+    extra = raw.pop(_STORED_EXTRA_KEY, None)
+    return MetadataSnapshot.from_dict(raw), extra if isinstance(extra, dict) else {}
+
+
+def decode_stored(text: str) -> tuple[MetadataSnapshot, int | None]:
+    """Read a stored ``metadata_json`` of a source track: its snapshot and its channel count."""
+    snapshot, extra = _split_stored(text)
+    channels = extra.get("channels")
+    return snapshot, channels if type(channels) is int else None
+
+
+def track_from_stored(source_key: str, text: str, album_artist: str = "") -> SourceTrack:
+    """Read a stored ``metadata_json`` of a source track as the record the plugin gave."""
+    snapshot, extra = _split_stored(text)
+    channels = extra.get("channels")
+    texts = {
+        name: value if isinstance(value := extra.get(name), str) else ""
+        for name in _STORED_TEXT_EXTRAS
+    }
+    return SourceTrack.from_snapshot(
+        source_key,
+        snapshot,
+        album_artist,
+        channels if type(channels) is int else None,
+        **texts,
+    )
+
+
+def stored_snapshot_text(text: str) -> str:
+    """Return the stored metadata of a source track as a plain snapshot (without the extra keys)."""
+    snapshot, _channels = decode_stored(text)
+    return json.dumps(snapshot.to_dict(), ensure_ascii=False, sort_keys=True)
 
 
 @dataclass(frozen=True, slots=True)

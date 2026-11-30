@@ -26,7 +26,12 @@ from mtee.persistence.play_log_repository import PlayLogRepository
 from mtee.persistence.playback_repository import PlaybackRepository, PlaybackSession
 from mtee.persistence.settings_repository import SettingsRepository
 from mtee.services.file_access import FileAccessCoordinator
-from mtee.services.player_backend import BackendEvent, GaplessPlayerBackend, PlayerBackend
+from mtee.services.player_backend import (
+    BackendEvent,
+    GaplessPlayerBackend,
+    PlayerBackend,
+    SeekReloadBackend,
+)
 from mtee.services.track_sources import TrackSourceOpener
 
 __all__ = ["PlayerService"]
@@ -38,9 +43,10 @@ _MUTED_KEY = "player.muted"
 # Slider drags write once, after the last move.
 _SETTINGS_SAVE_DELAY_MS = 500
 # The next track is handed to the backend when this much of the current one is left. The
-# backend opens the file at once and the track stays read-locked until it is played, so a
-# short window keeps the next track free for editing and moving for most of the current one.
-_PREFETCH_LEAD_US = 15_000_000
+# backend opens the file at once and the track stays read-locked until it is played, so the
+# window stays short. It is 30 s so that a server track's transcode starts while the current
+# track still plays (the server streams it as it is made).
+_PREFETCH_LEAD_US = 30_000_000
 # A refused prefetch (the next track is busy or missing) is not retried before this delay.
 _PREFETCH_RETRY_SECONDS = 2.0
 
@@ -72,6 +78,9 @@ class _SourceRequest:
     restore: bool = False
     base_queue: QueueState | None = None
     next_queue: QueueState | None = None
+    # A seek in a live stream: the plugin's seekable source is asked for, then loaded at the
+    # target (see ``PlayerService._finish_reopen``).
+    reopen: bool = False
 
 
 class _SourceTask(QRunnable):
@@ -148,6 +157,10 @@ class PlayerService(QObject):
         self._sources: TrackSourceOpener | None = None
         self._source_requests: dict[int, _SourceRequest] = {}
         self._deferred_open: dict[str, Any] | None = None
+        # A seek in a stream that cannot seek: the session whose seekable source is being asked
+        # for, and the last target asked for meanwhile (seeks coalesce to it).
+        self._reopen_session_id: int | None = None
+        self._reopen_target_us = 0
         self._source_pool = QThreadPool(self)
         self._source_pool.setMaxThreadCount(4)
         self._session_repository: PlaybackRepository | None = None
@@ -815,12 +828,92 @@ class PlayerService(QObject):
             and self._state.duration_us is not None
         )
 
+    def _can_reopen_for_seek(self) -> bool:
+        """Whether a seek can be made by reloading a plugin's seekable source (a live stream)."""
+        row = self._track_rows.get(self._state.current_id, {})
+        return (
+            isinstance(self._backend, SeekReloadBackend)
+            and self._sources is not None
+            and bool(self._state.current_id)
+            and self._state.status in (PlaybackStatus.PLAYING, PlaybackStatus.PAUSED)
+            and not self._state.seekable
+            and is_non_file_row(row)
+        )
+
+    def _seek_by_reopen(self, target: int) -> None:
+        """Show the target at once and ask the plugin for a seekable source (on a job thread).
+
+        Seeks made while the source is being asked for only move the target; one request runs.
+        """
+        self._reopen_target_us = target
+        self._publish(position_us=target, seeking=True)
+        session_id = self._state.session_id
+        if self._reopen_session_id == session_id or self._sources is None:
+            return
+        row = dict(self._track_rows.get(self._state.current_id, {}))
+        self._reopen_session_id = session_id
+        self._start_source_resolve(
+            _SourceRequest(
+                session_id=session_id,
+                track_id=self._state.current_id,
+                plugin_id=str(row["sourcePluginId"]),
+                source_key=str(row["sourceKey"]),
+                row=row,
+                reopen=True,
+            )
+        )
+
+    def _finish_reopen(
+        self, request: _SourceRequest, source: PlayableSource | None, error: str
+    ) -> None:
+        """Load the seekable source at the target, in the same play, unless the seek is stale."""
+        if self._reopen_session_id == request.session_id:
+            self._reopen_session_id = None
+        backend = self._backend
+        current = request.session_id == self._state.session_id
+        playing = self._state.status in (PlaybackStatus.PLAYING, PlaybackStatus.PAUSED)
+        if not current or not playing or backend is None:
+            return
+        if source is None:
+            # The track plays on as it was; the position is read from it again.
+            self._publish(seeking=False)
+            self.sourceFailed.emit(error or "This track cannot be moved within yet.")
+            return
+        if not isinstance(backend, SeekReloadBackend):
+            return
+        target = min(self._reopen_target_us, self._state.duration_us or self._reopen_target_us)
+        paused = self._state.status is PlaybackStatus.PAUSED
+        new_session = self._next_session_id()
+        reload_request = replace(request, session_id=new_session, reopen=False)
+        try:
+            self._acquire_source_lease(reload_request, source)
+            # The queued entry is part of the playlist that the reload replaces: forget it now,
+            # the prefetch is prepared again once the seek is done (see _poll_position).
+            self._cancel_prefetch()
+            self._checkpoint_play_clock()
+            self._expected_pause_state = paused
+            self._pause_requested_session_id = new_session if paused else None
+            backend.set_paused(paused)
+            self._pending_seek_us = target
+            self._pending_seek_started = time.monotonic()
+            self._publish(session_id=new_session, position_us=target, seeking=True)
+            backend.load_at(source, new_session, target)
+        except Exception as problem:
+            self._release_read_lease(new_session)
+            self._fail(str(problem))
+            return
+        _LOGGER.debug("Playback reopened for a seek session=%s at=%s", new_session, target)
+
     @Slot(int)
     def seek(self, position_us: int) -> None:
         duration_us = self._state.duration_us
-        if self._backend is None or duration_us is None or not self._can_seek():
+        if self._backend is None or duration_us is None:
             return
         target = max(0, min(int(position_us), duration_us))
+        if not self._can_seek():
+            if self._can_reopen_for_seek():
+                self._seek_by_reopen(target)
+            return
         try:
             self._backend.seek(target)
             self._checkpoint_play_clock()
@@ -1122,7 +1215,8 @@ class PlayerService(QObject):
         def work() -> None:
             outcome: tuple[_SourceRequest, PlayableSource | None, str]
             try:
-                outcome = (request, opener.open(request.plugin_id, request.source_key), "")
+                resolve = opener.open_seekable if request.reopen else opener.open
+                outcome = (request, resolve(request.plugin_id, request.source_key), "")
             except Exception as error:
                 # The opener is the plugin boundary: whatever it raises is reported, not raised.
                 outcome = (request, None, str(error) or type(error).__name__)
@@ -1141,7 +1235,9 @@ class PlayerService(QObject):
         if self._source_requests.get(request.session_id) is not request:
             return  # cancelled: another track was chosen, or the queue changed
         del self._source_requests[request.session_id]
-        if request.prefetch:
+        if request.reopen:
+            self._finish_reopen(request, source, error)
+        elif request.prefetch:
             self._finish_source_prefetch(request, source, error)
         else:
             self._finish_source_load(request, source, error)
@@ -1476,8 +1572,15 @@ class PlayerService(QObject):
                 self._publish(status=status)
                 self._set_play_clock(not paused)
         elif event.name == "duration":
-            value = event.value if isinstance(event.value, int) else None
-            self._publish(duration_us=max(0, value) if value is not None else None)
+            # mpv does not know the length of a stream that is still being written: the length
+            # the track has (a source track's ``durationUs``) keeps the seek bar at its size.
+            value = event.value if isinstance(event.value, int) else 0
+            known = (
+                value
+                if value > 0
+                else _duration_us(self._track_rows.get(self._state.current_id, {}))
+            )
+            self._publish(duration_us=known)
             self._apply_restore_seek()
         elif event.name == "seekable":
             self._publish(seekable=bool(event.value))
@@ -1494,6 +1597,9 @@ class PlayerService(QObject):
         if self._backend is None or not self._state.current_id:
             return
         if self._state.status not in (PlaybackStatus.PLAYING, PlaybackStatus.PAUSED):
+            return
+        if self._reopen_session_id == self._state.session_id:
+            # A seek waits for its seekable source: the bar keeps showing the target.
             return
         try:
             position = self._backend.position_us()
