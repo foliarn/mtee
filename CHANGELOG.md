@@ -5,7 +5,53 @@ All notable changes to MTEE are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- MTEE Remote server: a folder watcher notices files added, moved or deleted by hand within
+  seconds (Linux file events, no new dependency; a 10-minute rescan when they are not available),
+  and the Sync button asks the server to rescan first.
+- MTEE Remote server: songs no device has analysed are analysed on the server (BPM, key, loudness,
+  waveform), one at a time at low priority; the results reach every device, also with sync off.
+  "Analyse on the server" in the track menu puts a song first.
+- MTEE Remote server: the trash empties itself after 30 days (0 turns it off); the admin TUI shows
+  its size, edits the delay and empties it (`t`). New admin commands `trash`, `empty-trash`,
+  `set-trash-days` and `reread-metadata` (reads the tags of the songs stored as unreadable again).
+- Server songs show their file name, folder, date created and date modified, and the Info tab
+  shows all their tags.
+- The tags of a server song can be edited in the Info tab (the server writes its file; the previous
+  version goes to the server trash), and a server song can be renamed. The artist stays read-only.
+- MTEE Remote plugin: guided sync setup. **Set up sync** (Sync tab, the Remote window header, the
+  "Sync is off" row, or a suggestion row) asks in three steps: the folders (MTEE suggests the server
+  folder that matches each watched folder, and a folder can start at one subfolder), the direction
+  (both ways, or from the server only), then Compare. The Remote window's foot shows the first sync
+  while it compares and how many uploads are left while it sends.
+- MTEE Remote plugin: **Make available offline** (track menu, Server only tracks) replaces
+  Download. A server folder with no mapping asks once for a watched folder; its copies go to
+  `<folder>/<server path>` and sync stays off.
+- MTEE Remote plugin: a **Sync** page (the Sync button of the Remote window) shows what syncs (folders,
+  playlists, likes), the last sync, the changes waiting and the conflicts, with Sync now, Add a
+  folder, Edit and Stop syncing.
+- MTEE Remote plugin: likes sync between devices, and the profile avatar travels with the display
+  name.
+- Server songs show their duration, technical details (format, codec, bitrate, sample rate, bit
+  depth, size) and a waveform in fullscreen. The server computes the waveform of a song no device
+  has analysed, and analysed waveforms travel with the other track data.
+- Plugins can open their own page on one of its tabs, show tracks in the same view as an Explorer
+  folder, read and set likes, read and store waveforms, and add a block to the Profile page.
+
 ### Changed
+- MTEE Remote plugin: the header cloud icon and the song counts of the folder tree are removed; the
+  Sync page is aligned to the left like the settings pages.
+- MTEE Remote plugin: the Remote window holds the server's folders (they left the Explorer) and
+  opens them in the same view as a local folder. Its header has the settings cog and one Sync
+  button (send and get); its foot is empty unless the server is offline, a sync runs or conflicts
+  wait. The old folder-mapping editor of the Sync tab is gone: folders are added and edited with
+  the setup dialog. Server songs with no cached copy grey out while the server is offline.
+- MTEE Remote: songs at a lossy or lossless level start at once (the server streams the transcode
+  while it is made), and the next song is prepared 30 s before the end instead of 15 s.
+- mtee-remote-admin: the sections change with the arrow keys alone; the 5 s refresh reads only the
+  container and its health, the rest is read on F5, when a section opens and every minute; reads
+  never overlap and tables redraw only what changed.
+- The Plugins view no longer shows "Last checked" and "Check again"; the check runs when it opens.
 - MTEE Remote plugin: the server's songs are listed and play as soon as you connect, with no folder
   to link and no first match first. They appear in the lists and in Explorer > Server, with the
   server's folders. Disconnect removes them from the lists. The plugin's settings moved from
@@ -14,6 +60,10 @@ All notable changes to MTEE are listed here. The format follows
   Start sync.
 - MTEE Remote server: `GET /api/v1/items` returns `seq`, the newest journal change when the page was
   read, so a client can read the library and then the journal from that point without a gap.
+- mtee-remote-admin has a new terminal interface in MTEE's colours: a sections list on the left,
+  rounded titled panels, a status dashboard (server, library, disk, accounts) with the container's
+  log live, and keys for every action, shown in a hint line, instead of rows of buttons. Settings
+  and streaming values are edited row by row (Enter) and saved together (Ctrl+S).
 - MTEE Remote plugin follows the 0.3.0 interface. Each of its tasks (sync, fetch, backup,
   download, conflict choices) ends with one sentence in the bell instead of a separate message.
   The Remote window shows the connection and what waits in its foot. Settings > Remote uses the
@@ -40,6 +90,27 @@ All notable changes to MTEE are listed here. The format follows
   and code blocks. Images and HTML are left out.
 
 ### Fixed
+- MTEE Remote server: a song renamed while it was being hashed kept "unreadable" tags read under its
+  old name (no title, artist or duration in MTEE). The tags are now read from the current name.
+- Server songs without a duration in their tags get it from ffprobe.
+- Seeking in a server song played at a converted level works: MTEE reloads it at the position once
+  the server has finished converting it.
+- Pressing Sync sends the changes at once (the 2-minute wait for a still file applies only to the
+  automatic passes) and shows files added on the server by hand.
+- Covers load from the top of the list, four at a time, and a cover of a row scrolled away is not
+  loaded; server covers are downloaded in the background and never hold up the covers of local files.
+- The cache size of the Playback tab shows again.
+- The header task text is centred with the icons and its broken animated bar is gone; the tabs of
+  Settings and plugin pages are evenly spaced.
+- QML warnings in the console (Info panel, track list, bell, marketplaces, plugin page, Settings
+  shortcuts, editor tabs) are fixed at their cause.
+- The track menu of a server song no longer offers Show in folder, Open in Windows Explorer or
+  Delete file (Rename file stays when the server can rename it); Show in folder is hidden in the
+  server folder it would open.
+- Edit info opens the Info tab on the clicked track for songs of a server folder as well as local
+  songs (the menu called the tool window without its argument, and refused).
+- Fullscreen "Playing from" names a server folder by its tab and its kind label ("Server folder"),
+  not by the first song played.
 - The choice chips of the MTEE Remote settings (Sync mode, streaming quality, backup schedule) work
   again after the 0.3.0 settings layout: the plugin uses its own row, since the core's row changed.
 - Reading the plugin lists at startup is silent: no balloon and no Tasks entry. A failed list is
