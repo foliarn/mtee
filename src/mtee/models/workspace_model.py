@@ -2442,6 +2442,14 @@ class WorkspaceModel(QObject):
     def rescanRoot(self, root_id: str) -> str:
         return self._start_root_scan(root_id, quiet=False)
 
+    def _forget_missing_root(self, root_id: str) -> None:
+        """Drop a source that the library no longer has: its jobs stop and its tabs close."""
+        for job_id in self._scan_coordinator.forget_root(root_id):
+            with suppress(LookupError, ValueError):
+                self._jobs.cancel(JobId.parse(job_id))
+        self._close_folder_tabs(f"folder:{root_id}")
+        self._roots_by_id.pop(root_id, None)
+
     @Slot(str)
     def removeRoot(self, root_id: str) -> None:
         """Remove a source from the library (U12): its files stay, its tracks keep their data.
@@ -2690,7 +2698,13 @@ class WorkspaceModel(QObject):
         if previous_job:
             with suppress(LookupError, ValueError):
                 self._jobs.cancel(JobId.parse(previous_job))
-        generation = self._library.begin_scan(root_id, show_scanning=not quiet)
+        try:
+            generation = self._library.begin_scan(root_id, show_scanning=not quiet)
+        except KeyError:
+            # The source left the library after this list was read (removed between two runs,
+            # or from another window): it is forgotten here, without a scan and without a word.
+            self._forget_missing_root(root_id)
+            return ""
         self._refresh_library(root_id, {""})
 
         def task(context: JobContext) -> None:
