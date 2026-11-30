@@ -1,12 +1,14 @@
 <#
 .SYNOPSIS
-Run MTEE from the sources on your everyday data, with the plugins of this repository.
+Run MTEE from the sources on your everyday data, with the plugins of the sibling checkout and this repository.
 
 .DESCRIPTION
 Starts the current branch (normally `dev`) on the standard data folder
 (%APPDATA%\MTEE\MTEE): your library, playlists, settings and the plugins' state are the
-everyday ones, so nothing has to be set up again. The plugins of `plugins\` (MTEE Remote) are
-loaded from the sources; switch one on once in the Plugins view and it stays on.
+everyday ones, so nothing has to be set up again. The MTEE Remote plugin comes from the sibling
+checkout `..\mtee-remote` (its `plugins\` folder), which is not part of this repository; it is
+passed only when that folder exists. The `plugins\` folder of this repository is passed when it
+exists. Switch a plugin on once in the Plugins view and it stays on.
 
 The core writes a safety copy of the database before each migration. With -Backup, a copy is
 also made now (`mtee.sqlite3.before-dev-run-<time>.bak` next to the database).
@@ -42,5 +44,14 @@ if ($Backup) {
     Write-Host "Backup: $copy"
 }
 
-uv run python -m mtee --plugin-dir (Join-Path $repo 'plugins') @MteeArgs
+# Plugin folders: the MTEE Remote plugin lives in the sibling checkout, and this repository's own
+# plugins\ folder is passed only if it still exists. Each folder that exists is one --plugin-dir.
+$pluginDirs = @(
+    (Join-Path (Split-Path -Parent $repo) 'mtee-remote\plugins'),
+    (Join-Path $repo 'plugins')
+) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
+$pluginArgs = @()
+foreach ($dir in $pluginDirs) { $pluginArgs += @('--plugin-dir', $dir) }
+
+uv run python -m mtee @pluginArgs @MteeArgs
 exit $LASTEXITCODE

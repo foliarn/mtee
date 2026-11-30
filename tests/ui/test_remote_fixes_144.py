@@ -1,8 +1,8 @@
 """Fixes of plan 144 (W1e) in the live window: track menu, Edit info, Space and play context.
 
 A tiny plugin, ``source_probe``, provides tracks without a file (``context.track_sources``) and
-plays them from a WAV file of the test. Its ``LibraryTracks`` tab is the server folder of the
-Remote plugin: the folder view of the tracks of the plugin.
+plays them from a WAV file of the test. Its ``LibraryTracks`` tab is a server folder, as the
+MTEE Remote plugin (now in its own repository) shows one: the folder view of the tracks of a plugin.
 """
 
 from __future__ import annotations

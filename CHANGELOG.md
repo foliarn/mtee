@@ -100,6 +100,7 @@ All notable changes to MTEE are listed here. The format follows
 - The search button of a track list is the leftmost control of its toolbar, so opening it moves
   nothing.
 - An artist without an image shows a mosaic of the covers of its first tracks.
+- MTEE Remote (the plugin and the server) moved to its own repository.
 
 ### Removed
 - "This is one artist" and "Split into separate artists" are gone from the artist page. Choices

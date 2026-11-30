@@ -86,7 +86,7 @@ select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF"]
 "tests/*" = ["S101"]
 
 [tool.pyright]
-include = ["src", "tests", "plugins"]
+include = ["src", "tests"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 reportMissingTypeStubs = false

@@ -62,8 +62,10 @@ Plugins follow one contract, written in [docs/plugins.md](docs/plugins.md). In s
 3. Run the quality gates (section 7).
 4. For a user-visible change, run the app from the sources and check the behaviour directly:
    `uv run python -m mtee --data-dir .local/dev`.
-   To try the current branch on your everyday data with the repository's plugins, run
-   `pwsh -File scripts/run_dev.ps1` (add `-Backup` for a copy of the database first).
+   To try the current branch on your everyday data, run `pwsh -File scripts/run_dev.ps1` (add
+   `-Backup` for a copy of the database first). It passes the MTEE Remote plugin from the sibling
+   checkout `..\mtee-remote\plugins` (MTEE Remote lives in its own repository) when that folder
+   exists, and this repository's `plugins\` folder when it exists.
 5. Add a line under `## [Unreleased]` in `CHANGELOG.md` for any user-visible change.
 6. Report what you ran and what it showed. Say plainly what you did not check.
 

@@ -454,7 +454,7 @@ normal library track with another `track_id`. To keep the same `track_id`, it at
 
 **Errors.** When `open` raises, returns something else than a `PlayableSource`, or the player cannot
 open what it returned (for example the server answers 401), the player shows an error that names the
-plugin ("Remote could not open this track: ...") on the message line and goes on with the next track
+plugin ("<plugin title> could not open this track: ...") on the message line and goes on with the next track
 of the queue; with no next track it stays in the error state with the same sentence. The failure is
 logged; nothing is added to the play log for a track that could not be opened. A plugin that is not
 running gives "X is not running, so its tracks cannot be played."
