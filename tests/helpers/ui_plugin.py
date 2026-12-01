@@ -164,7 +164,10 @@ class Service:
                            actions=(PaneAction("link", "From link", "arrow-down",
                                                lambda: EVENTS.append("link")),),
                            activate=lambda row_id: TabRequest(
-                               "ui_probe.list", row_id) if row_id != "group" else None),
+                               "ui_probe.list", row_id) if row_id != "group" else None,
+                           # The only section of its activity, drawn without a header: it must
+                           # start unfolded even though the plugin asks for folded.
+                           expanded=lambda: False),
             SidebarSection("side", "Probe side", "playlists", self.local_rows,
                            activate=lambda row_id: TabRequest("ui_probe.page", row_id)),
             TabKind("ui_probe.list", lambda ref: "Probe " + ref, self._rows,

@@ -50,7 +50,9 @@ Column {
     }
 
     // The state of the section the first time it is shown; after that the user's choice is kept.
-    Component.onCompleted: section.expanded = section.ui.sectionStartsExpanded(section.sectionKey)
+    // A section drawn without its header has no chevron to unfold it: it always starts unfolded.
+    Component.onCompleted: section.expanded = !section.showHeader
+        || section.ui.sectionStartsExpanded(section.sectionKey)
 
     objectName: "pluginSection_" + sectionKey
     width: parent ? parent.width : 240
