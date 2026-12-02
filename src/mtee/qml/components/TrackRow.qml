@@ -342,6 +342,18 @@ Rectangle {
         width: row.columns.actions
         height: row.height
 
+        // A song that is only on the server (a plugin's TrackAvailability says "remote"): a muted
+        // cloud right of the Time column (plan 145). Nothing for any other state.
+        Icon {
+            objectName: "trackRemoteIcon"
+            visible: row.track.remoteOnly === true
+            x: 0
+            anchors.verticalCenter: parent.verticalCenter
+            name: "cloud"
+            size: 16
+            color: Theme.textMuted
+        }
+
         Row {
             width: parent.width
             height: parent.height

@@ -143,7 +143,7 @@ core is reachable from it.
 | --- | --- |
 | `plugin_id` | The plugin's id. |
 | `database` | The shared `Database`. Use only your own tables. Each thread has its own connection. |
-| `library` | `track_ids()`, `tracks(ids)` (`LibraryTrack`: id, path, title, artists, album, `duration_us`, `readable`, `isrc`), `roots()` (`LibraryRoot`: `root_id`, `path`), `add_watched_folder(path)` and `rescan(path)`. The last two on the graphical thread only. See "Library roots, read leases and ffmpeg". |
+| `library` | `track_ids()`, `tracks(ids)` (`LibraryTrack`: id, path, title, artists, album, `duration_us`, `readable`, `isrc`), `roots()` (`LibraryRoot`: `root_id`, `path`), `add_watched_folder(path)`, `add_root(path)` and `rescan(path)`. The last three on the graphical thread only. See "Library roots, read leases and ffmpeg". |
 | `playlists` | `create(name, track_ids)`, `replace_entries(playlist_id, track_ids, expected_revision=None)` (returns the new revision), `rename(playlist_id, name, expected_revision=None)` (returns the new revision), `entries(playlist_id)`, `read(playlist_id)`, `revision(playlist_id)`, `name(playlist_id)` (`None` when it is gone), `exists(playlist_id)` and `list()` (`PlaylistInfo` of every local playlist), through the core playlist service. See "Store access for sync". |
 | `jobs` | `submit(task, label=..., visible=..., summary=None)` and `cancel(job_id)` on the core job service. `summary(status)` (optional, `API_VERSION` stays 1) returns the one sentence the job ends with, for example `"Plugin Hello installed"` or `"12 files checked, 1 error"`. The core calls it once on the graphical thread when the job ends, with the terminal `JobStatus` (`completed`, `total`, `failure_total`, `state`, `error`); it may raise, and then the core writes the generic sentence (`<label>: done`, `<label>: 3 of 120 failed`, `<label>: cancelled`). Keep it cheap and free of Qt calls. A hidden job (`visible=False`) never notifies. |
 | `files` | The core write services: `move_track(track_id, root_id, relative_folder)`, `import_file(source, folder)`, `replace_content(track_id, source)` and `attach_file(track_id, source, folder)` (optional capabilities, see below) and `recycle(track_ids)` (the user confirms in the usual dialog). Never a file API on a music file. `read_lease(track_id)` is the one read access: a context manager that yields the path under a read lease. See "Library roots, read leases and ffmpeg" and below. |
@@ -210,6 +210,14 @@ contributions, and `unload()`, which releases threads and files and leaves the d
 Three optional capabilities (`API_VERSION` stays 1). A plugin that does not use them is unchanged.
 
 - `library.roots() -> list[LibraryRoot]` lists the watched folders (`root_id`, `path`). Any thread.
+- `library.add_root(path) -> LibraryRoot` adds the existing folder `path` as a library folder,
+  exactly as the interface's "Add folder" does (it appears in the explorer and its scan starts),
+  and returns the root (`root_id`, `path`; a folder already in the library gives its root). The
+  core creates nothing on disk: the plugin creates the folder first, for example the folder a
+  download goes into. Graphical thread only (`RuntimeError` elsewhere). `ValueError` when `path`
+  is not an existing folder or the library refuses it; `CapabilityUnavailableError` in a context
+  without a workspace. `add_watched_folder(path)` is the same call returning only the root id
+  (`""` when refused).
 - `files.read_lease(track_id)` is a context manager that yields the track's `Path` under the
   file-access coordinator's shared read lease, the one the player and analysis hold; a tag write or
   move on the track waits for the block to end. Job thread only (`RuntimeError` on the graphical
@@ -607,8 +615,8 @@ names a core QML type in it. Icons are icon names of the core (`music`, `repeat`
 - `TrackSource(open, cover=None, open_seekable=None, write_tags=None, rename=None)`: how the player opens, and the interface draws the cover of, the
   tracks stored with `context.track_sources`, and optionally how their tags and name are changed; at most one per plugin, see "Track sources". `open`
   runs on a job thread and `cover` on an image thread.
-- `TrackAvailability(status)`: which tracks are not on this device, for the filter "Hide tracks not
-  on this device"; see "Track availability". At most one per plugin.
+- `TrackAvailability(status)`: which tracks are not on this device, for the filter chips and the
+  cloud icon of the track lists; see "Track availability". At most one per plugin.
 - `StatusItem(item_id, icon, on_click=None)`: the plugin's item in the status bar, filled with
   `context.status_item`; see "Status item". At most one per plugin.
 
@@ -683,21 +691,28 @@ and `tests/ui/test_trash_dialog_choices_ui.py`).
 ### Track availability
 
 An optional capability (`API_VERSION` stays 1) for a plugin that knows which tracks are not on this
-device, for example the tracks of a server. The core draws nothing of its own for it: the plugin
-says where each track is, and draws its badge.
+device, for example the tracks of a server. The core draws the filter chips and a cloud icon for the
+tracks that are only remote; the plugin says where each track is.
 
 - `TrackAvailability(status)`: `status(track_ids)` receives track identifiers and returns
   `{track_id: availability}`. An availability is `"local"` (the file is on this device), `"synced"`
   (on this device and kept in step with another place) or `"remote"` (not on this device). Only
-  `"remote"` is left out by the filter. A track missing from the answer, or with another value,
-  counts as `"local"`. `status` runs on the graphical thread each time a track list is drawn or
-  refiltered while the filter is on: keep it cheap and read only the plugin's own data.
+  `"remote"` counts as remote-only. A track missing from the answer, or with another value,
+  counts as `"local"`. `status` runs on the graphical thread each time a track list is filled or
+  refreshed, once for all its rows together (never per row or per paint), whatever the filter
+  choice is, because the cloud icons need the answer: keep it cheap and read only the plugin's own
+  data.
 - `context.availability_changed(track_ids)`, from any thread: the core calls `status` again for
   those tracks, or for every track with `None`. Call it when the answer for some tracks changed.
-- The filter: the gear menu of a track list has "Hide tracks not on this device", and Settings >
-  Library has the same switch. Both change one stored choice, which applies to every track list.
-  It is off at first. While it is on, the meta line of a list shows how many tracks are hidden.
-- The item and the switch are shown only while a running plugin provides `TrackAvailability`.
+- The filter chips (plan 145): a track list shows "All", "On this PC" and "Only on the server"
+  under its heading. "On this PC" leaves out the remote tracks; "Only on the server" keeps only
+  them. The choice is one stored setting (`library/availability_filter`: `all`, `local` or
+  `remote`) that applies to every track list; it is `all` at first. The old setting "Hide tracks
+  not on this device" (true) is read once and becomes "On this PC". While a filter hides tracks, the
+  meta line of a list shows how many are hidden.
+- A remote track shows a muted cloud icon in its row, right of the last column. A track in any other
+  state shows nothing.
+- The chips and the icons are shown only while a running plugin provides `TrackAvailability`.
   Without one nothing is asked and no track is hidden; the stored choice is kept.
 - The plugin draws its own badge with a `TrackColumn` (see "Contributions"): its `value_fn` returns a
   `CellValue` for the states it shows, and `None` for an empty cell.

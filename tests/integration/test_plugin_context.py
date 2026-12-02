@@ -196,6 +196,41 @@ def test_a_folder_is_added_and_rescanned_through_the_workspace(setup: _Setup) ->
     assert library.rescan(Path(str(setup.music) + "_other")) is False
 
 
+def test_add_root_returns_the_root_the_library_holds(setup: _Setup) -> None:
+    library = setup.context().library
+    # The stand-in workspace answers "root-new"; the stored root of that id is returned when
+    # the library lists it, otherwise the path given.
+    root = library.add_root(setup.base / "more")
+    assert root.root_id == "root-new"
+    assert root.path == setup.base / "more"
+    assert setup.roots.added == [str(setup.base / "more")]
+
+
+def test_add_root_refuses_a_folder_the_library_did_not_accept(setup: _Setup) -> None:
+    library = setup.context().library
+    setup.roots.addRoot = lambda selected: ""  # type: ignore[method-assign]
+    with pytest.raises(ValueError):
+        library.add_root(setup.base / "nowhere")
+
+
+def test_add_root_from_a_worker_thread_is_refused(setup: _Setup) -> None:
+    library = setup.context().library
+    errors: list[Exception] = []
+
+    def work() -> None:
+        try:
+            library.add_root(setup.base)
+        except RuntimeError as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    thread.join()
+    assert [str(error) for error in errors] == [
+        "add_root must be called from the graphical thread."
+    ]
+
+
 def test_adding_a_folder_from_a_worker_thread_is_refused(setup: _Setup) -> None:
     library = setup.context().library
     errors: list[Exception] = []

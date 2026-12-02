@@ -1,4 +1,4 @@
-"""The track filter "Hide tracks not on this device" (plan 125.3): the list model and the choice.
+"""The track availability chips (plans 125.3 and 145): the list model and the choice.
 
 A plugin is stood in for by a record with a ``TrackAvailability`` contribution. Without a
 provider nothing is asked and nothing is left out.
@@ -11,7 +11,14 @@ from typing import Any, cast
 
 from PySide6.QtCore import Qt
 
-from mtee.models.availability_filter import SETTING_HIDE_NOT_ON_DEVICE, AvailabilityFilter
+from mtee.models.availability_filter import (
+    MODE_ALL,
+    MODE_LOCAL,
+    MODE_REMOTE,
+    SETTING_AVAILABILITY_MODE,
+    SETTING_HIDE_NOT_ON_DEVICE,
+    AvailabilityFilter,
+)
 from mtee.models.track_list_model import TrackListModel
 from mtee.plugins.api import Availability, TrackAvailability
 from mtee.plugins.availability_registry import TrackAvailabilityRegistry
@@ -75,9 +82,9 @@ def _shown(model: TrackListModel) -> list[str]:
 def test_the_filter_hides_remote_rows_and_counts_them(qapp) -> None:
     calls: list[tuple[str, ...]] = []
     filter_ = AvailabilityFilter()
-    filter_.attach(_registry(calls), _Settings({SETTING_HIDE_NOT_ON_DEVICE: True}))
+    filter_.attach(_registry(calls), _Settings({SETTING_AVAILABILITY_MODE: MODE_LOCAL}))
     model = TrackListModel()
-    model.set_hidden_ids(filter_.remote_ids)
+    model.set_availability_source(filter_.classify)
     counts: list[int] = []
     model.rowsChanged.connect(lambda: counts.append(_hidden(model)))
 
@@ -96,39 +103,39 @@ def test_turning_the_filter_off_restores_the_rows(qapp) -> None:
     settings = _Settings()
     filter_.attach(_registry(), settings)
     model = TrackListModel()
-    model.set_hidden_ids(filter_.remote_ids)
+    model.set_availability_source(filter_.classify)
     model.replace(_rows("t1", "t2", "t3", "t4"))
     assert model.hiddenCount == 0 and model.rowCount() == 4
 
-    filter_.set_wanted(True)
+    filter_.set_mode(MODE_LOCAL)
     model.refresh_filter()
     assert _shown(model) == ["t1", "t3"] and model.hiddenCount == 2
 
-    filter_.set_wanted(False)
+    filter_.set_mode(MODE_ALL)
     model.refresh_filter()
     assert _shown(model) == ["t1", "t2", "t3", "t4"]
     assert model.hiddenCount == 0
-    assert settings.values[SETTING_HIDE_NOT_ON_DEVICE] is False
+    assert settings.values[SETTING_AVAILABILITY_MODE] == MODE_ALL
 
 
 def test_the_choice_is_stored_and_read_back_at_the_next_start(qapp) -> None:
-    settings = _Settings({SETTING_HIDE_NOT_ON_DEVICE: True})
+    settings = _Settings({SETTING_AVAILABILITY_MODE: MODE_LOCAL})
     filter_ = AvailabilityFilter()
     filter_.attach(_registry(), settings)
-    assert filter_.wanted is True and filter_.hiding is True
-    filter_.set_wanted(False)
-    assert settings.values[SETTING_HIDE_NOT_ON_DEVICE] is False
+    assert filter_.mode == MODE_LOCAL and filter_.hiding is True
+    filter_.set_mode(MODE_ALL)
+    assert settings.values[SETTING_AVAILABILITY_MODE] == MODE_ALL
 
 
 def test_without_a_provider_the_filter_has_no_effect_and_asks_nothing(qapp) -> None:
-    settings = _Settings({SETTING_HIDE_NOT_ON_DEVICE: True})
+    settings = _Settings({SETTING_AVAILABILITY_MODE: MODE_LOCAL})
     filter_ = AvailabilityFilter()
     filter_.attach(TrackAvailabilityRegistry(), settings)
     assert filter_.provided is False and filter_.hiding is False
-    assert filter_.wanted is True  # the stored choice is kept for when a plugin provides it
+    assert filter_.mode == MODE_LOCAL  # the stored choice is kept for when a plugin provides it
 
     model = TrackListModel()
-    model.set_hidden_ids(filter_.remote_ids)
+    model.set_availability_source(filter_.classify)
     model.replace(_rows("t1", "t2"))
     assert _shown(model) == ["t1", "t2"]
     assert model.hiddenCount == 0
@@ -140,22 +147,54 @@ def test_a_list_without_a_filter_source_shows_everything(qapp) -> None:
     assert _shown(model) == ["t1", "t2", "t4"] and model.hiddenCount == 0
 
 
-def test_the_provider_is_asked_only_when_the_filter_is_on(qapp) -> None:
+def test_the_provider_is_asked_once_per_refresh_even_with_all_chosen(qapp) -> None:
     calls: list[tuple[str, ...]] = []
     filter_ = AvailabilityFilter()
     filter_.attach(_registry(calls), _Settings())
     model = TrackListModel()
-    model.set_hidden_ids(filter_.remote_ids)
-    model.replace(_rows("t1", "t2"))
-    assert calls == []  # the filter is off: no question is asked
+    model.set_availability_source(filter_.classify)
+    model.replace(_rows("t1", "t2", "t3"))
+    assert calls == [("t1", "t2", "t3")]  # one batched question; the cloud icons need it
+    assert _shown(model) == ["t1", "t2", "t3"] and model.hiddenCount == 0
+    flags = {row["id"]: row.get("remoteOnly") for row in model.rows_snapshot()}
+    assert flags == {"t1": None, "t2": True, "t3": None}
+
+
+def test_only_on_the_server_keeps_the_remote_rows(qapp) -> None:
+    filter_ = AvailabilityFilter()
+    filter_.attach(_registry(), _Settings({SETTING_AVAILABILITY_MODE: MODE_REMOTE}))
+    model = TrackListModel()
+    model.set_availability_source(filter_.classify)
+    model.replace(_rows("t1", "t2", "t3", "t4"))
+    assert _shown(model) == ["t2", "t4"]
+    assert model.hiddenCount == 2
+    assert all(row["remoteOnly"] is True for row in model.rows_snapshot())
+
+
+def test_the_old_hide_setting_becomes_on_this_pc(qapp) -> None:
+    settings = _Settings({SETTING_HIDE_NOT_ON_DEVICE: True})
+    filter_ = AvailabilityFilter()
+    filter_.attach(_registry(), settings)
+    assert filter_.mode == MODE_LOCAL
+    assert settings.values[SETTING_AVAILABILITY_MODE] == MODE_LOCAL
+    off = AvailabilityFilter()
+    off.attach(_registry(), _Settings({SETTING_HIDE_NOT_ON_DEVICE: False}))
+    assert off.mode == MODE_ALL
+
+
+def test_a_new_choice_wins_over_the_old_setting(qapp) -> None:
+    settings = _Settings({SETTING_HIDE_NOT_ON_DEVICE: True, SETTING_AVAILABILITY_MODE: MODE_ALL})
+    filter_ = AvailabilityFilter()
+    filter_.attach(_registry(), settings)
+    assert filter_.mode == MODE_ALL
 
 
 def test_a_change_of_some_tracks_refilters_only_lists_that_hold_them(qapp) -> None:
     calls: list[tuple[str, ...]] = []
     filter_ = AvailabilityFilter()
-    filter_.attach(_registry(calls), _Settings({SETTING_HIDE_NOT_ON_DEVICE: True}))
+    filter_.attach(_registry(calls), _Settings({SETTING_AVAILABILITY_MODE: MODE_LOCAL}))
     model = TrackListModel()
-    model.set_hidden_ids(filter_.remote_ids)
+    model.set_availability_source(filter_.classify)
     model.replace(_rows("t1", "t3"))
     asked = len(calls)
 
@@ -167,9 +206,9 @@ def test_a_change_of_some_tracks_refilters_only_lists_that_hold_them(qapp) -> No
 
 def test_the_rows_of_a_plugin_list_are_judged_by_their_track_id(qapp) -> None:
     filter_ = AvailabilityFilter()
-    filter_.attach(_registry(), _Settings({SETTING_HIDE_NOT_ON_DEVICE: True}))
+    filter_.attach(_registry(), _Settings({SETTING_AVAILABILITY_MODE: MODE_LOCAL}))
     model = TrackListModel()
-    model.set_hidden_ids(filter_.remote_ids)
+    model.set_availability_source(filter_.classify)
     # A playlist entry has its own id; the track it plays is its trackId.
     model.replace(
         [
@@ -190,9 +229,9 @@ def test_a_failing_provider_leaves_every_track_shown(qapp) -> None:
     records = cast(Any, [_Record("broken", [TrackAvailability(broken)], PluginStatus.RUNNING)])
     registry.register(cast(Sequence[LoadedPlugin], records))
     filter_ = AvailabilityFilter()
-    filter_.attach(registry, _Settings({SETTING_HIDE_NOT_ON_DEVICE: True}))
+    filter_.attach(registry, _Settings({SETTING_AVAILABILITY_MODE: MODE_LOCAL}))
     model = TrackListModel()
-    model.set_hidden_ids(filter_.remote_ids)
+    model.set_availability_source(filter_.classify)
     model.replace(_rows("t2", "t3"))
     assert _shown(model) == ["t2", "t3"] and model.hiddenCount == 0
 

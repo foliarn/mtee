@@ -79,8 +79,10 @@ FocusScope {
     // A playlist or folder list scrolls as one page: the heading moves up with the rows and only the
     // column row sticks. The heading is one item, moved by the list's scroll; it is never reparented.
     readonly property bool scrollHeading: !view.artwork && !view.isArtist
-    // "Hide tracks not on this device" is offered only while a plugin provides availability.
+    // The chips "All / On this PC / Only on the server" are offered only while a plugin provides
+    // availability (plan 145). They sit in a strip of their own at the bottom of the heading.
     readonly property bool availabilityFilterOffered: workspace.availabilityProvided === true
+    readonly property int toolsHeight: availabilityFilterOffered ? 40 : 0
     // Tracks the filter leaves out of this list; the meta line says so.
     readonly property int hiddenCount: modelBacked ? (trackModel.hiddenCount || 0) : 0
 
@@ -518,8 +520,9 @@ FocusScope {
         // Above the rows' viewport, which starts at the top of the page in a scrolling list.
         z: 3
         y: view.scrollHeading ? -list.scrolledY : 0
-        height: view.isPlaylist ? (playlistHeader.item ? playlistHeader.item.implicitHeight : 330)
-            : view.isArtist ? (artistHeader.item ? artistHeader.item.implicitHeight : 330) : 92
+        height: (view.isPlaylist ? (playlistHeader.item ? playlistHeader.item.implicitHeight : 330)
+            : view.isArtist ? (artistHeader.item ? artistHeader.item.implicitHeight : 330) : 92)
+            + view.toolsHeight
 
         // The wheel over the heading scrolls the page like the wheel over the rows.
         WheelHandler {
@@ -543,12 +546,14 @@ FocusScope {
         Loader {
             id: playlistHeader
             anchors.fill: parent
+            anchors.bottomMargin: view.toolsHeight
             active: view.isPlaylist
             sourceComponent: Component { PlaylistHeader { workspace: view.workspace; tab: view.tab; trackModel: view.trackModel } }
         }
         Loader {
             id: artistHeader
             anchors.fill: parent
+            anchors.bottomMargin: view.toolsHeight
             active: view.isArtist
             // The artist manager plugin (behind the plugin switch) keeps its own header.
             sourceComponent: typeof view.workspace.isPluginArtistPage === "function"
@@ -556,11 +561,40 @@ FocusScope {
         }
         Component { id: artistPageHeader; ArtistPageHeader { workspace: view.workspace; tab: view.tab; trackModel: view.trackModel } }
         Component { id: pluginArtistHeader; ArtistHeader { workspace: view.workspace; tab: view.tab; trackModel: view.trackModel } }
+
+        // "All / On this PC / Only on the server" (plan 145), shown while a plugin provides availability.
+        Row {
+            id: availabilityChips
+            objectName: "availabilityChips"
+            visible: view.availabilityFilterOffered
+            x: view.columns.padding
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 8
+            spacing: 8
+
+            Repeater {
+                model: [
+                    { mode: "all", label: "All" },
+                    { mode: "local", label: "On this PC" },
+                    { mode: "remote", label: "Only on the server" }
+                ]
+                delegate: FilterChip {
+                    required property var modelData
+                    objectName: "availabilityChip_" + modelData.mode
+                    text: modelData.label
+                    checked: view.workspace.availabilityMode === modelData.mode
+                    onToggled: {
+                        view.workspace.focusGroup(view.groupId)
+                        view.workspace.setAvailabilityMode(modelData.mode)
+                    }
+                }
+            }
+        }
         Column {
             visible: !view.isPlaylist && !view.isArtist
             x: view.columns.padding
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 14
+            anchors.bottomMargin: 14 + view.toolsHeight
             spacing: 2
 
             SectionLabel {
@@ -598,8 +632,8 @@ FocusScope {
             anchors.bottom: parent.bottom
             // On a playlist the controls are on the Play row, centred on the Play button (56 px,
             // 24 from the bottom of the header).
-            anchors.bottomMargin: view.isPlaylist ? 24 + Math.max(0, (56 - implicitHeight) / 2)
-                : view.isArtist ? 36 : 14
+            anchors.bottomMargin: view.toolsHeight + (view.isPlaylist ? 24 + Math.max(0, (56 - implicitHeight) / 2)
+                : view.isArtist ? 36 : 14)
             spacing: 2
 
             // The search is the first child: it grows to the left, so the buttons to its right
@@ -717,31 +751,6 @@ FocusScope {
                 }
                 onObjectAdded: (index, object) => columnMenu.insertItem(index + 1, object)
                 onObjectRemoved: (index, object) => columnMenu.removeItem(object)
-            }
-
-            AppMenuSeparator {}
-
-            AppMenuItem {
-                text: "FILTER"
-                enabled: false
-                visible: view.availabilityFilterOffered
-                height: visible ? implicitHeight : 0
-            }
-
-            AppMenuItem {
-                objectName: "hideNotOnDevice"
-                text: "Hide tracks not on this device"
-                visible: view.availabilityFilterOffered
-                height: visible ? implicitHeight : 0
-                // The choice is read from the workspace, not from the item: a checkable item
-                // flips its own check before it reports the trigger.
-                mark: view.workspace.hideNotOnDevice === true
-                onTriggered: view.workspace.setHideNotOnDevice(view.workspace.hideNotOnDevice !== true)
-            }
-
-            AppMenuSeparator {
-                visible: view.availabilityFilterOffered
-                height: visible ? implicitHeight : 0
             }
 
         }

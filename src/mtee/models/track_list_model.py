@@ -31,7 +31,9 @@ class TrackListModel(QAbstractListModel):
     """Keep row data in a Qt model while ListView/GridView recycle delegates.
 
     The rows given to ``replace`` are kept whole; the rows shown leave out the tracks that
-    ``set_hidden_ids`` names (plan 125.3), and ``hiddenCount`` says how many were left out.
+    ``set_availability_source`` names (plan 125.3), and ``hiddenCount`` says how many were left
+    out. The rows the source reports as remote carry ``remoteOnly: True`` (plan 145), which the
+    rows draw as a cloud; the question is asked once per refresh, for all the rows together.
     """
 
     rowsChanged = Signal()
@@ -40,10 +42,12 @@ class TrackListModel(QAbstractListModel):
         super().__init__(parent)
         self._rows: list[dict[str, Any]] = []
         self._row_by_id: dict[str, int] = {}
-        # Every row as it was given, hidden ones included, and the function that names the
-        # track identifiers to hide (None hides nothing: no question is asked at all).
+        # Every row as it was given, hidden ones included, and the function that answers for a
+        # list of track identifiers with (hidden, remote); None asks nothing at all.
         self._source: list[dict[str, Any]] = []
-        self._hidden_ids: Callable[[Sequence[str]], frozenset[str]] | None = None
+        self._availability: (
+            Callable[[Sequence[str]], tuple[frozenset[str], frozenset[str]]] | None
+        ) = None
         self._hidden_count = 0
 
     def roleNames(self) -> dict[int, QByteArray]:
@@ -121,9 +125,12 @@ class TrackListModel(QAbstractListModel):
         """How many rows the filter leaves out; the meta line of the list says so."""
         return self._hidden_count
 
-    def set_hidden_ids(self, hidden_ids: Callable[[Sequence[str]], frozenset[str]] | None) -> None:
-        """Set the function that names the tracks to leave out, and apply it at once."""
-        self._hidden_ids = hidden_ids
+    def set_availability_source(
+        self,
+        source: Callable[[Sequence[str]], tuple[frozenset[str], frozenset[str]]] | None,
+    ) -> None:
+        """Set the function giving ``(hidden, remote)`` track identifiers, and apply it now."""
+        self._availability = source
         self.refresh_filter()
 
     def refresh_filter(self, changed: Collection[str] | None = None) -> None:
@@ -147,8 +154,9 @@ class TrackListModel(QAbstractListModel):
     def _show(self, rows: list[dict[str, Any]]) -> None:
         """Show ``rows`` less the hidden ones, numbered from 1, changing only what differs."""
         hidden: frozenset[str] = frozenset()
-        if self._hidden_ids is not None and rows:
-            hidden = self._hidden_ids([track_id_of_row(row) for row in rows])
+        remote: frozenset[str] = frozenset()
+        if self._availability is not None and rows:
+            hidden, remote = self._availability([track_id_of_row(row) for row in rows])
         visible = [row for row in rows if track_id_of_row(row) not in hidden]
         if len(rows) - len(visible) != self._hidden_count:
             self._hidden_count = len(rows) - len(visible)
@@ -157,6 +165,8 @@ class TrackListModel(QAbstractListModel):
         for index, row in enumerate(visible, start=1):
             item = dict(row)
             item["number"] = index
+            if track_id_of_row(row) in remote:
+                item["remoteOnly"] = True
             numbered.append(item)
         if numbered == self._rows:
             return

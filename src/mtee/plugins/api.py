@@ -231,6 +231,19 @@ class LibraryAccess(Protocol):
         """
         ...
 
+    def add_root(self, path: Path) -> LibraryRoot:
+        """Add the existing folder ``path`` as a library folder, as "Add folder" does.
+
+        The core creates nothing on disk: the caller creates the folder first. The folder is
+        added to the library (a folder already in it is returned as it is), shown in the
+        explorer and scanned in the background; the returned ``LibraryRoot`` carries the
+        ``root_id`` that ``FileOperations`` takes. Graphical thread only (``RuntimeError``
+        elsewhere). ``ValueError`` when ``path`` is not an existing folder or the library
+        refuses it; ``CapabilityUnavailableError`` in a context without a workspace. Optional
+        capability (``API_VERSION`` stays 1).
+        """
+        ...
+
     def rescan(self, path: Path) -> bool:
         """Rescan the library folder that holds ``path``; ``False`` when none does.
 
@@ -1561,15 +1574,17 @@ in step with another place) or "remote" (not on this device)."""
 
 @dataclass(frozen=True, slots=True)
 class TrackAvailability(Contribution):
-    """Which tracks are not on this device, for the view filter "Hide tracks not on this device".
+    """Which tracks are not on this device, for the filter chips and the cloud icon of track lists.
 
     ``status(track_ids)`` receives track identifiers and returns ``{track_id: availability}``.
     A track missing from the answer, or with another value, counts as ``"local"``. The core
-    calls it on the graphical thread each time it shows or refilters a track list, and only
-    while the filter is on: keep it cheap and read only the plugin's own data. When the answer
-    for some tracks changes, the plugin calls ``PluginContext.availability_changed``. The badge
-    is not drawn here: the plugin draws it with a ``TrackColumn``. At most one plugin provides
-    this contribution; a second one is refused with a reason.
+    calls it on the graphical thread each time it fills or refreshes a track list, once for all
+    the rows together and whatever the filter choice is (the cloud icons need the answer): keep
+    it cheap and read only the plugin's own data. A ``"remote"`` track gets a cloud icon, is left
+    out by "On this PC" and is the only kind kept by "Only on the server". When the answer for
+    some tracks changes, the plugin calls ``PluginContext.availability_changed``. A plugin may
+    still draw its own badge with a ``TrackColumn``. At most one plugin provides this
+    contribution; a second one is refused with a reason.
     """
 
     status: Callable[[Sequence[str]], Mapping[str, Availability]]

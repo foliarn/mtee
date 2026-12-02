@@ -1791,14 +1791,14 @@ class WorkspaceModel(QObject):
         """Whether a running plugin provides track availability; the filter is offered then."""
         return self._availability.provided
 
-    @Property(bool, notify=availabilityFilterChanged)
-    def hideNotOnDevice(self) -> bool:
-        """The choice "Hide tracks not on this device", one value for every track list."""
-        return self._availability.wanted
+    @Property(str, notify=availabilityFilterChanged)
+    def availabilityMode(self) -> str:
+        """The choice of the filter chips: "all", "local" or "remote", one for every track list."""
+        return self._availability.mode
 
-    @Slot(bool)
-    def setHideNotOnDevice(self, hide: bool) -> None:
-        self._availability.set_wanted(bool(hide))
+    @Slot(str)
+    def setAvailabilityMode(self, mode: str) -> None:
+        self._availability.set_mode(mode)
         self.availabilityFilterChanged.emit()
         self._refresh_track_models(None)
 
@@ -2145,7 +2145,7 @@ class WorkspaceModel(QObject):
         model = self._track_models.get(model_key)
         if model is None:
             model = TrackListModel(self)
-            model.set_hidden_ids(self._availability.remote_ids)
+            model.set_availability_source(self._availability.classify)
             self._track_models[model_key] = model
         if kind in {"folder", "playlist", "artist"} or self._is_plugin_list_kind(kind):
             self._request_track_rows(model_key, tab_id, group, kind, ref, sort_key, ascending)

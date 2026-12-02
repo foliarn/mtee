@@ -446,6 +446,19 @@ class _Library:
         self._require_graphical_thread("add_watched_folder")
         return self._roots.addRoot(str(path))
 
+    def add_root(self, path: Path) -> LibraryRoot:
+        self._require_graphical_thread("add_root")
+        add = getattr(self._roots, "addRoot", None)
+        if add is None:
+            raise CapabilityUnavailableError("Library folders cannot be added in this context.")
+        root_id = str(add(str(path)))
+        if not root_id:
+            raise ValueError(f"The library did not accept the folder {path}.")
+        for root in self._library.roots():
+            if str(root["id"]) == root_id:
+                return LibraryRoot(root_id=root_id, path=Path(str(root["path"])))
+        return LibraryRoot(root_id=root_id, path=path)
+
     def rescan(self, path: Path) -> bool:
         self._require_graphical_thread("rescan")
         wanted = Path(normalize_path(path))
