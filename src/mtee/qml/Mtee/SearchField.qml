@@ -29,6 +29,8 @@ Row {
         field.text = ""
         search.edited("")
         open = false
+        // A folded field must not keep the keyboard: it would swallow Space and the other keys.
+        field.focus = false
     }
 
     TextField {
@@ -70,6 +72,8 @@ Row {
             search.open = !search.open
             if (search.open)
                 field.forceActiveFocus()
+            else
+                field.focus = false
         }
     }
 }

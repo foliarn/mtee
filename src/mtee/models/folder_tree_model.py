@@ -33,6 +33,8 @@ class FolderTreeModel(QAbstractListModel):
         self._branches: dict[str, list[dict[str, Any]]] = {}
         self._expanded: set[str] = set()
         self._loading: set[str] = set()
+        # Branches read before whose rows are shown until a new read replaces them.
+        self._stale: set[str] = set()
         self._rows: list[dict[str, Any]] = []
         self._row_by_id: dict[str, int] = {}
 
@@ -82,6 +84,7 @@ class FolderTreeModel(QAbstractListModel):
             if _root_key(folder_id) in known
         }
         self._loading = {folder_id for folder_id in self._loading if _root_key(folder_id) in known}
+        self._stale = {folder_id for folder_id in self._stale if folder_id in self._branches}
         self._rebuild()
 
     def set_expanded(self, folder_id: str, expanded: bool) -> None:
@@ -96,7 +99,7 @@ class FolderTreeModel(QAbstractListModel):
         return folder_id in self._expanded
 
     def branch_loaded(self, folder_id: str) -> bool:
-        return folder_id in self._branches
+        return folder_id in self._branches and folder_id not in self._stale
 
     def set_loading(self, folder_id: str, loading: bool) -> None:
         if loading:
@@ -107,18 +110,21 @@ class FolderTreeModel(QAbstractListModel):
 
     def set_branch(self, folder_id: str, rows: list[dict[str, Any]]) -> None:
         self._branches[folder_id] = [dict(row) for row in rows]
+        self._stale.discard(folder_id)
         self._loading.discard(folder_id)
         self._rebuild()
 
     def invalidate_branch(self, folder_id: str) -> None:
-        self._branches.pop(folder_id, None)
-        if folder_id in self._expanded:
+        """Ask for a new read of a branch; its rows stay listed until the new ones arrive."""
+        if folder_id in self._branches:
+            self._stale.add(folder_id)
+        elif folder_id in self._expanded:
             self._loading.add(folder_id)
         self._rebuild()
 
     def invalidate_all_branches(self) -> None:
-        self._branches.clear()
-        self._loading = set(self._expanded)
+        self._stale = set(self._branches)
+        self._loading = self._expanded - self._branches.keys()
         self._rebuild()
 
     def _rebuild(self) -> None:
@@ -144,7 +150,7 @@ class FolderTreeModel(QAbstractListModel):
         self._replace(rows)
 
     def _append_branch(self, rows: list[dict[str, Any]], branch_key: str, depth: int) -> None:
-        if branch_key in self._loading:
+        if branch_key in self._loading and branch_key not in self._branches:
             rows.append(
                 {
                     "kind": "loading",

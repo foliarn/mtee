@@ -29,11 +29,16 @@ Item {
 
     function textInputFocused() {
         const focused = window.activeFocusItem
-        return focused !== null && focused !== undefined
-            && (focused.objectName === "folderSearchField"
-                || focused.objectName === "fieldEditorInput"
-                || focused instanceof TextInput
-                || focused instanceof TextEdit)
+        if (focused === null || focused === undefined)
+            return false
+        // A field folded away (zero width or fully transparent) is not one the user is typing in.
+        if ((focused instanceof TextInput || focused instanceof TextEdit)
+                && (focused.width <= 0 || focused.opacity <= 0 || !focused.visible))
+            return false
+        return focused.objectName === "folderSearchField"
+            || focused.objectName === "fieldEditorInput"
+            || focused instanceof TextInput
+            || focused instanceof TextEdit
     }
 
     function explorerShown() {
@@ -90,7 +95,7 @@ Item {
     Shortcut {
         sequence: "Space"
         autoRepeat: false
-        enabled: keys.window.active && keys.workspace.playingId.length > 0 && !keys.textInputFocused()
+        enabled: keys.workspace.playingId.length > 0 && !keys.textInputFocused()
         onActivated: keys.workspace.togglePlay()
     }
     Shortcut {

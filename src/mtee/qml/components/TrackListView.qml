@@ -910,7 +910,8 @@ FocusScope {
                 anchors.fill: parent
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                reuseItems: !view.isPlaylist
+                // Recycled delegates show the rows of the previous tab when the model is swapped.
+                reuseItems: false
                 currentIndex: -1
                 highlightFollowsCurrentItem: false
                 keyNavigationEnabled: false
@@ -1082,7 +1083,7 @@ FocusScope {
         cellHeight: cellWidth + 58
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        reuseItems: !view.isPlaylist
+        reuseItems: false
         model: view.artwork ? view.trackModel : []
         footer: Item {
             width: grid.width; height: view.bottomInset + 28
