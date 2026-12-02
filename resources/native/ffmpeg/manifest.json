@@ -7,7 +7,7 @@
   "ffmpeg_commit": "a5923073bf",
   "archive": {
     "name": "ffmpeg-n9.0.2-3-ga5923073bf-win64-lgpl-shared-9.0.zip",
-    "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-24-14-14/ffmpeg-n9.0.2-3-ga5923073bf-win64-lgpl-shared-9.0.zip",
+    "url": "https://github.com/foliarn/mtee/releases/download/native-ffmpeg-n9.0.2/ffmpeg-n9.0.2-3-ga5923073bf-win64-lgpl-shared-9.0.zip",
     "sha256": "735bae484ba2c3342bfb34df477b9c6b0f43f9819f4d2fde011be293ee1b6517",
     "size_bytes": 76974101,
     "archive_prefix": "ffmpeg-n9.0.2-3-ga5923073bf-win64-lgpl-shared-9.0"

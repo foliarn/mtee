@@ -33,8 +33,8 @@ $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 if ($manifest.schema_version -ne 1 -or $manifest.architecture -ne 'win64') {
     throw "Unsupported FFmpeg manifest: $manifestPath"
 }
-if ([string]$manifest.archive.url -notmatch '^https://github\.com/BtbN/FFmpeg-Builds/releases/download/') {
-    throw 'The pinned FFmpeg URL is outside the approved provider release host.'
+if ([string]$manifest.archive.url -notmatch '^https://github\.com/(BtbN/FFmpeg-Builds|foliarn/mtee)/releases/download/') {
+    throw 'The pinned FFmpeg URL is outside the approved release host (upstream provider or the foliarn/mtee mirror).'
 }
 
 $vendorRoot = Assert-ChildPath $projectRoot (Join-Path $projectRoot 'vendor') 'Vendor directory'

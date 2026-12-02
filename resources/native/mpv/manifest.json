@@ -7,7 +7,7 @@
   "ffmpeg_commit": "a6e5d5ff9",
   "archive": {
     "name": "mpv-dev-lgpl-x86_64-20260923-git-6fd80b2003.7z",
-    "url": "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-09-23-6fd80b2003/mpv-dev-lgpl-x86_64-20260923-git-6fd80b2003.7z",
+    "url": "https://github.com/foliarn/mtee/releases/download/native-mpv-2026-09-23-6fd80b2003/mpv-dev-lgpl-x86_64-20260923-git-6fd80b2003.7z",
     "sha256": "8d65bab888f5dfff059c50431d2c72c4c6ab78706c363056697176694563321d",
     "size_bytes": 28242857
   },
