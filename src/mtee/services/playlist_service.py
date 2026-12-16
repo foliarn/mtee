@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -38,10 +38,12 @@ class PlaylistService:
         else:
             entries = self.repository.entries(identity)
         liked = set(self.repository.liked_ids())
+        wanted = [entry["track_id"] for entry in entries if entry["track_id"]]
+        by_id = {str(track["id"]): track for track in self.library.tracks_by_ids(wanted)}
         rows = []
         for entry in entries:
             track_id = entry["track_id"] or ""
-            current = self.library.track(track_id) if track_id else {}
+            current = by_id.get(track_id, {}) if track_id else {}
             if current and is_non_file_row(current):
                 # A track a plugin provides has no file: the plugin says whether it plays.
                 available = row_is_available(current)
@@ -185,12 +187,16 @@ class PlaylistService:
             entries.append({"track_id": track_id, "snapshot": portable_snapshot(track)})
         return entries
 
-    def memberships(self) -> dict[str, list[str]]:
+    def memberships(
+        self, rows_by_playlist: Mapping[str, list[dict[str, Any]]] | None = None
+    ) -> dict[str, list[str]]:
         result: dict[str, list[str]] = {}
         music: dict[Any, set[str]] = {}
         for playlist in self.repository.playlists():
             identity = playlist["playlist_id"]
-            for row in self.rows(identity):
+            given = rows_by_playlist.get(identity) if rows_by_playlist is not None else None
+            rows = self.rows(identity) if given is None else given
+            for row in rows:
                 if row["trackId"]:
                     result.setdefault(row["trackId"], []).append(identity)
                 key = musical_identity(row)

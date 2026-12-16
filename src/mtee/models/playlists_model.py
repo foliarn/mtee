@@ -208,9 +208,11 @@ class PlaylistsModel(QObject):
         folders = self.repository.folders()
         by_id = {f["folder_id"]: f for f in folders}
         playlists = []
+        rows_by_playlist: dict[str, list[dict[str, Any]]] = {}
         for playlist in self.repository.playlists():
             identity = playlist["playlist_id"]
             rows = self.service.rows(identity)
+            rows_by_playlist[identity] = rows
             seconds = sum(int(r.get("seconds", 0)) for r in rows)
             unavailable = sum(not r["available"] for r in rows)
             path = []
@@ -262,7 +264,7 @@ class PlaylistsModel(QObject):
             "folders": folders,
             "liked": self.repository.liked_ids(),
             "likedAliases": self.service.liked_aliases(),
-            "memberships": self.service.memberships(),
+            "memberships": self.service.memberships(rows_by_playlist),
             "creator": self.settings.get(DISPLAY_NAME_KEY, "") or DEFAULT_CREATOR,
             "columns": self.settings.get_json("playlists/columns", self.default_columns()),
             "pendingImports": self.exchange.pending_imports() if self.exchange else [],
