@@ -5,6 +5,8 @@ All notable changes to MTEE are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-17
+
 ### Added
 - Plugins can give a track a tracklist (`TrackChapters`): a chevron on its row unfolds the entries,
   the fullscreen player shows a Tracklist card, and a click plays from that entry (plan 147).
@@ -18,6 +20,22 @@ All notable changes to MTEE are listed here. The format follows
 - Plugins can accept drags on the rows of a sidebar section (`SidebarSection(drop_keys, on_drop)`),
   show a track in the library (`context.navigation.reveal_track`) and ask for a file to save through
   the native save dialog (`context.dialogs.save_file`), with a new Transitions icon (plan 149).
+
+### Changed
+- MTEE now comes as an installer, `MTEE-Setup-<version>.exe`, instead of a single `MTEE.exe`.
+  It installs for your user account only (no administrator rights) in
+  `%LOCALAPPDATA%\Programs\MTEE`, adds a Start menu entry and an uninstaller, and closes a running
+  MTEE before an update. Uninstalling keeps your library, playlists and settings. The old
+  `MTEE.exe` can be deleted.
+- The packaged MTEE starts much faster: it no longer unpacks itself (about 570 MB) into a
+  temporary folder at every launch, and neither do the helper processes of plugins.
+- MTEE shows its window and the track list sooner. The check of the library folders for changes
+  made while MTEE was closed now starts a few seconds after start-up and runs one folder at a time.
+- The playback queue remembers the last 500 played tracks; "Previous" goes back at most that far.
+  An oversized saved queue (tens of thousands of entries) is trimmed when MTEE starts, which makes
+  it lighter in memory and faster to save at each track change.
+- The playlists summary reads each playlist once, with batched queries, and a library re-scan
+  resolves each file path once instead of three times.
 
 ## [0.3.1] - 2026-12-02
 
