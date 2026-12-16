@@ -33,6 +33,8 @@ Rectangle {
     readonly property bool rulesAvailable: typeof artistRules !== "undefined"
     readonly property bool historyAvailable: typeof workspace.playerModel !== "undefined"
         && typeof workspace.playerModel.clearHistory === "function"
+    // The shortcuts of the running plugins; demo mode has no plugin interface (plan 148).
+    readonly property var pluginShortcuts: workspace.pluginUi ? workspace.pluginUi.shortcuts : []
     readonly property int historyCount: historyAvailable ? workspace.playerModel.history.length : 0
     readonly property bool restorePending: privacyAvailable && Object.keys(dataPrivacy.pendingRestore).length > 0
     readonly property string restoreFileName: restorePending
@@ -367,8 +369,8 @@ Rectangle {
                     { "action": "Save the tag changes in the info panel", "keys": "Ctrl+S" },
                     { "action": "Undo the last save", "keys": "Ctrl+Z" },
                     { "action": "Move the selected files to the Recycle Bin (Explorer only)", "keys": "Del" }
-                ].concat(workspace.pluginUi.shortcuts.length > 0 ? [{ "header": "Plugins" }] : [])
-                    .concat(workspace.pluginUi.shortcuts.map(shortcut => ({
+                ].concat(settings.pluginShortcuts.length > 0 ? [{ "header": "Plugins" }] : [])
+                    .concat(settings.pluginShortcuts.map(shortcut => ({
                         "action": shortcut.label + " (" + shortcut.plugin + ")",
                         "keys": shortcut.sequence
                     })))

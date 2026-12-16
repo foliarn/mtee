@@ -264,7 +264,8 @@ Item {
     // The shortcuts of the running plugins (plan 148, C2): off while a text field has the focus, as the
     // ones above. Each sits in an Item of the Repeater, like the tool-window shortcuts.
     Repeater {
-        model: keys.workspace.pluginUi.shortcuts
+        // Demo mode has no plugin interface: no plugin shortcuts there.
+        model: keys.workspace.pluginUi ? keys.workspace.pluginUi.shortcuts : []
         delegate: Item {
             required property var modelData
 
