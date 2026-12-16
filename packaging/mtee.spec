@@ -1,9 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller specification of the single-file Windows distribution.
+"""PyInstaller specification of the one-folder Windows distribution.
 
-The QML resources and native runtimes are embedded in MTEE.exe and extracted
-into PyInstaller's temporary bundle directory while the application runs. Set
-MTEE_BUILD_CONSOLE to 1 for a diagnostic build that keeps its console.
+The build produces dist/MTEE/: MTEE.exe beside an _internal folder that holds the
+QML resources, the native runtimes and the Python libraries. Nothing is unpacked
+at run time; PyInstaller sets sys._MEIPASS to _internal. The installer
+(packaging/mtee.iss) copies this folder. Set MTEE_BUILD_CONSOLE to 1 for a
+diagnostic build that keeps its console.
 """
 
 import hashlib
@@ -176,10 +178,7 @@ pyz = PYZ(analysis.pure)
 exe = EXE(
     pyz,
     analysis.scripts,
-    analysis.binaries,
-    analysis.datas,
-    [],
-    exclude_binaries=False,
+    exclude_binaries=True,
     name="MTEE",
     icon=str(project_root / "src" / "mtee" / "resources" / "brand" / "mtee-icon.ico"),
     debug=False,
@@ -192,4 +191,13 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+)
+
+coll = COLLECT(
+    exe,
+    analysis.binaries,
+    analysis.datas,
+    name="MTEE",
+    strip=False,
+    upx=False,
 )

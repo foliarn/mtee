@@ -67,15 +67,30 @@ jobs:
       - name: Smoke test from the sources
         run: uv run python -m mtee --data-dir .local/ci/sources --smoke-test
 
-      - name: Build the Windows distribution
+      - name: Install Inno Setup if the runner lacks it
+        shell: pwsh
+        run: |
+          $iscc = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+          ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if ($iscc) {
+            Write-Host "Inno Setup found: $iscc"
+          } else {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Installing Inno Setup failed.' }
+          }
+
+      - name: Build the Windows installer
         run: pwsh -File scripts/build_windows.ps1
 
-      - name: Smoke test the packaged application
-        run: pwsh -File scripts/smoke_packaged.ps1 -DataDir .local/ci/packaged
+      - name: Smoke test the installed application
+        run: pwsh -File scripts/smoke_packaged.ps1 -Installer -DataDir .local/ci/installed
 
-      - name: Publish the build for inspection
+      - name: Publish the installer for inspection
         uses: actions/upload-artifact@v4
         with:
-          name: mtee-windows
-          path: dist/MTEE.exe
+          name: mtee-windows-installer
+          path: dist/MTEE-Setup-*.exe
           retention-days: 7

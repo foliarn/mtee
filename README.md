@@ -36,6 +36,23 @@ listening statistics._
 
 Demo data is available with `--demo`. It is kept in a storage separate from your library.
 
+## Install
+
+1. Download `MTEE-Setup-<version>.exe` from the
+   [GitHub releases](https://github.com/foliarn/mtee/releases) page, and check its SHA-256 hash
+   against `SHA256SUMS` on the same page if you wish.
+2. Run the installer. It installs MTEE for your user account only, in
+   `%LOCALAPPDATA%\Programs\MTEE`, so no administrator rights are needed. It adds a Start menu
+   entry, and a desktop shortcut if you ask for one.
+3. Windows SmartScreen may warn that the app is from an unknown publisher, because the
+   installer is not signed yet. Choose "More info", then "Run anyway" if you trust the download.
+
+To uninstall, use Windows Settings, Apps. The uninstaller removes the program only. Your library
+settings, playlists and database stay in `%APPDATA%\MTEE` and are used again by a new install.
+
+If you used an earlier version that shipped a single `MTEE.exe`, you can delete that file: MTEE
+now starts from the installed folder, and your data is in the same place as before.
+
 ## Build and run from source
 
 Requirements: Windows 10 or 11, [uv](https://docs.astral.sh/uv/), and PowerShell 7 for the

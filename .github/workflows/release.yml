@@ -1,7 +1,8 @@
 name: Release
 
-# Builds MTEE.exe for a version tag and attaches it, with its SHA-256, to the GitHub release of
-# that tag (created as a draft when it does not exist). The maintainer publishes the release.
+# Builds the MTEE installer (MTEE-Setup-<version>.exe) for a version tag and attaches it, with its
+# SHA-256, to the GitHub release of that tag (created as a draft when it does not exist). The
+# maintainer publishes the release.
 # A manual run (dry_run) builds and checks everything and uploads nothing.
 
 on:
@@ -23,7 +24,7 @@ permissions:
 
 jobs:
   release:
-    name: Build and attach MTEE.exe
+    name: Build and attach the MTEE installer
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -71,18 +72,36 @@ jobs:
           --deselect "tests/ui/test_incremental_scan_and_scroll.py::test_rescan_reuses_unchanged_metadata_and_keeps_track_84_in_view"
           --deselect "tests/plugins/test_sample_ui.py::test_a_group_name_click_activates_and_its_chevron_only_folds"
 
-      - name: Build the Windows executable
+      - name: Install Inno Setup if the runner lacks it
+        shell: pwsh
+        run: |
+          $iscc = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+          ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if ($iscc) {
+            Write-Host "Inno Setup found: $iscc"
+          } else {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Installing Inno Setup failed.' }
+          }
+
+      - name: Build the Windows installer
         run: pwsh -File scripts/build_windows.ps1
 
-      - name: Smoke test the packaged application
-        run: pwsh -File scripts/smoke_packaged.ps1 -DataDir .local/ci/packaged
+      - name: Smoke test the installed application
+        run: pwsh -File scripts/smoke_packaged.ps1 -Installer -DataDir .local/ci/installed
 
       - name: Write the SHA-256 file
         shell: pwsh
         run: |
-          $hash = (Get-FileHash -LiteralPath dist/MTEE.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          [System.IO.File]::WriteAllText("$PWD/dist/SHA256SUMS", "$hash  MTEE.exe`n")
+          $setup = Get-ChildItem -Path dist -Filter 'MTEE-Setup-*.exe' -File | Select-Object -First 1
+          if (-not $setup) { throw 'The installer is missing from dist/.' }
+          $hash = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$PWD/dist/SHA256SUMS", "$hash  $($setup.Name)`n")
           Get-Content dist/SHA256SUMS
+          "SETUP_NAME=$($setup.Name)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Attach to the GitHub release
         if: startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
@@ -96,7 +115,7 @@ jobs:
             gh release create $env:TAG --draft --verify-tag --title "MTEE $($env:TAG.TrimStart('v'))" --notes "See CHANGELOG.md."
             if ($LASTEXITCODE -ne 0) { throw 'Creating the draft release failed.' }
           }
-          gh release upload $env:TAG dist/MTEE.exe dist/SHA256SUMS --clobber
+          gh release upload $env:TAG "dist/$env:SETUP_NAME" dist/SHA256SUMS --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Uploading the assets failed.' }
 
       - name: Keep the build for inspection (dry run)
@@ -105,6 +124,6 @@ jobs:
         with:
           name: mtee-release-dry-run
           path: |
-            dist/MTEE.exe
+            dist/MTEE-Setup-*.exe
             dist/SHA256SUMS
           retention-days: 3
