@@ -382,6 +382,25 @@ class PlayerModel(QObject):
             tracks=[dict(track) for track in tracks if isinstance(track, dict)],
         )
 
+    def play_queue_with_rows_at(
+        self,
+        track_ids: list,
+        start_index: int,
+        source: str,
+        source_title: str,
+        tracks: list,
+        start_seconds: float,
+    ) -> None:
+        """Play the queue like ``playQueueWithRows``, the chosen track from ``start_seconds``."""
+        self._service.play_queue(
+            [str(track_id) for track_id in track_ids],
+            int(start_index),
+            source=source,
+            source_title=source_title,
+            tracks=[dict(track) for track in tracks if isinstance(track, dict)],
+            start_position_us=round(max(0.0, float(start_seconds)) * 1_000_000),
+        )
+
     @Slot(int)
     def playIndex(self, index: int) -> None:
         self._service.play_index(int(index))

@@ -16,6 +16,9 @@ Rectangle {
     readonly property var accent: playback.accent
     readonly property var track: playback.playingTrack
     readonly property bool hasTrack: playback.playingId.length > 0
+    // The Tracklist card takes the Artist card's slot when the playing track has a tracklist.
+    readonly property bool hasChapters: hasTrack && chapters.revision >= 0
+        && chapters.has(playback.playingId)
     readonly property bool liked: workspace.revision >= 0
         && typeof workspace.isLiked === "function" && workspace.isLiked(playback.playingId)
     readonly property bool inPlaylist: hasTrack
@@ -472,11 +475,23 @@ Rectangle {
 
             FullscreenArtistCard {
                 id: artistCard
+                visible: !player.hasChapters
                 track: player.track
                 x: 0
                 y: 0
                 width: cards.wide ? cards.leftWidth : cards.halfWidth
                 height: cards.wide ? (cards.height - Theme.fsCardGap) * 0.4 : Theme.fsCompactRow
+            }
+
+            FullscreenChaptersCard {
+                id: chaptersCard
+                visible: player.hasChapters
+                workspace: player.workspace
+                track: player.track
+                x: artistCard.x
+                y: artistCard.y
+                width: artistCard.width
+                height: artistCard.height
             }
 
             FullscreenTrackDetailsCard {

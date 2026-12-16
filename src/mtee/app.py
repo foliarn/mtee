@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer, QUrl
 from PySide6.QtGui import QFont, QGuiApplication, QIcon, QWindow
@@ -25,6 +26,7 @@ from mtee.models.analysis_model import AnalysisModel
 from mtee.models.analysis_settings_model import AnalysisSettingsModel
 from mtee.models.artist_rules_model import ArtistRulesModel
 from mtee.models.artwork_provider import ARTWORK_PROVIDER_ID, ArtworkProvider
+from mtee.models.chapters_model import ChaptersModel
 from mtee.models.cover_accent_model import CoverAccentModel
 from mtee.models.data_privacy_model import DataPrivacyModel
 from mtee.models.demo_workspace import DemoWorkspace
@@ -63,6 +65,7 @@ from mtee.persistence.workspace_repository import WorkspaceRepository
 from mtee.platform.media_transport import create_media_transport
 from mtee.platform.windows_frame import WindowFrame
 from mtee.plugins.availability_registry import TrackAvailabilityRegistry
+from mtee.plugins.chapters_registry import TrackChaptersRegistry
 from mtee.plugins.context import PluginHost
 from mtee.plugins.installer import clean_staging, plugin_folders
 from mtee.plugins.loader import PluginManager, PluginPreferences
@@ -203,6 +206,9 @@ def _build_runtime(application: QGuiApplication, options: AppOptions) -> _Runtim
     data_privacy_model: DataPrivacyModel | None = None
     artist_rules_model: ArtistRulesModel | None = None
     plugin_manager: PluginManager | None = None
+    # The tracklists of the recordings (plan 147): empty until a running plugin provides them.
+    chapters_registry = TrackChaptersRegistry()
+    chapters_model = ChaptersModel(chapters_registry, application)
     if options.demo:
         workspace = DemoWorkspace(options.scenario)
         workspace.attach_analysis_settings(analysis_settings, TagConflictsModel(parent=application))
@@ -415,6 +421,13 @@ def _build_runtime(application: QGuiApplication, options: AppOptions) -> _Runtim
             track_files_changed=lambda track_ids: _refresh_after_track_files(
                 player_service, artist_index, playlists_model, workspace, track_ids
             ),
+            trash=plugin_trash,
+            # The player of the plugins (plan 148, C1): the state the player publishes and the play
+            # path of one track.
+            playback=lambda: player_service.state,
+            play_track_at=workspace.play_track_from,
+            # The "Show in folder" of the track menu, for ``context.navigation`` (plan 149, C6).
+            reveal_track=workspace.revealTrack,
         )
         workspace.attach_plugin_host(plugin_host)
         plugin_manager = PluginManager(plugin_preferences, notify=plugin_host.notify)
@@ -441,6 +454,12 @@ def _build_runtime(application: QGuiApplication, options: AppOptions) -> _Runtim
         availability_registry = TrackAvailabilityRegistry()
         availability_registry.register(plugin_manager.plugins)
         workspace.attach_availability(availability_registry, settings)
+        chapters_registry.register(plugin_manager.plugins)
+        # A library scan that completed may have changed the tracklists: read them again.
+        workspace.scanFinished.connect(lambda *_arguments: chapters_model.invalidate())
+        # A plugin that says its data changed may have changed a tracklist (plan 148).
+        plugin_ui: Any = workspace.pluginUi
+        plugin_ui.refreshRequested.connect(chapters_model.invalidate)
         plugin_host.run_startup_tasks(plugin_manager.plugins)
         # The snapshot of the start is taken here, after the plugins are loaded.
         workspace.attach_plugins_view(
@@ -493,6 +512,7 @@ def _build_runtime(application: QGuiApplication, options: AppOptions) -> _Runtim
     context.setContextProperty("notifications", notifications_model)
     context.setContextProperty("workspace", workspace)
     context.setContextProperty("windowFrame", frame)
+    context.setContextProperty("chapters", chapters_model)
     # Models of the Profile and Settings pages (plans 114-115). Demo mode has none of them.
     for name, model in (
         ("profile", profile_model),

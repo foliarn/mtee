@@ -15,7 +15,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Property, QAbstractItemModel, QObject, QUrl, Signal, Slot
+from PySide6.QtCore import (
+    Property,
+    QAbstractItemModel,
+    QObject,
+    QStandardPaths,
+    QUrl,
+    Signal,
+    Slot,
+)
 
 from mtee.domain.recycling import RecycleOutcome
 from mtee.domain.source_tracks import is_non_file_row, row_is_available
@@ -29,6 +37,8 @@ from mtee.models.plugin_columns import (
 )
 from mtee.persistence.settings_repository import SettingsRepository
 from mtee.plugins.api import (
+    Chapter,
+    ChapterAction,
     DeleteChoice,
     DeleteChoices,
     DeleteRequest,
@@ -36,11 +46,13 @@ from mtee.plugins.api import (
     LibraryScanned,
     LibraryTracks,
     PaneAction,
+    PlaylistExportTarget,
     PlaylistMeta,
     PluginActivity,
     PluginDialog,
     ProfileSection,
     SettingsPage,
+    Shortcut,
     SidebarSection,
     TabAction,
     TabHeader,
@@ -78,6 +90,9 @@ class PluginUiModel(QObject):
     dialogRequested = Signal(str, str)
     # A plugin asked for one of its pages in Plugins; the open detail tab takes it.
     pageRequested = Signal(str)
+    # A plugin asks for a save dialog (plan 149, C8): request id, title, suggested name, the Qt
+    # name filters, and the folder as a URL ("" when the dialog starts where the platform starts).
+    saveFileRequested = Signal(str, str, str, list, str)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -92,9 +107,17 @@ class PluginUiModel(QObject):
         self._profile_sections: dict[str, _Owned[ProfileSection]] = {}
         self._scan_hooks: list[_Owned[LibraryScanned]] = []
         self._playlist_meta: list[_Owned[PlaylistMeta]] = []
+        # The "Export playlist to" targets, by ``<plugin id>.<target id>`` (plan 147).
+        self._export_targets: dict[str, _Owned[PlaylistExportTarget]] = {}
+        # The plugin shortcuts and the tracklist entry actions, by ``<plugin id>.<id>`` (plan 148).
+        self._shortcuts: dict[str, _Owned[Shortcut]] = {}
+        self._chapter_actions: dict[str, _Owned[ChapterAction]] = {}
         self._waiting: dict[str, _Owned[WaitingItems]] = {}
         self._dialogs: dict[str, _Owned[PluginDialog]] = {}
         self._delete_choices: dict[str, _Owned[DeleteChoices]] = {}
+        # The save dialogs waiting for the window, by request identifier (plan 149, C8).
+        self._save_requests: dict[str, _SaveRequest] = {}
+        self._save_sequence = 0
         # The titles of the running plugins, and the page each one asked for in Plugins.
         self._titles: dict[str, str] = {}
         self._page_requests: dict[str, str] = {}
@@ -114,6 +137,8 @@ class PluginUiModel(QObject):
     ) -> None:
         """Take the contributions of the plugins that run; the others contribute nothing."""
         self._columns_store = PluginColumnStore(settings)
+        # The key sequences in use, as ``_sequence_key`` writes them, and who uses each (plan 148).
+        taken = {_sequence_key(sequence): "MTEE" for sequence in CORE_SHORTCUT_SEQUENCES}
         for record in plugins:
             if record.status is not PluginStatus.RUNNING:
                 continue
@@ -147,6 +172,16 @@ class PluginUiModel(QObject):
                     self._scan_hooks.append(_Owned(plugin_id, title, item))
                 elif isinstance(item, PlaylistMeta):
                     self._playlist_meta.append(_Owned(plugin_id, title, item))
+                elif isinstance(item, PlaylistExportTarget):
+                    self._export_targets[f"{plugin_id}.{item.target_id}"] = _Owned(
+                        plugin_id, title, item
+                    )
+                elif isinstance(item, Shortcut):
+                    self._add_shortcut(plugin_id, title, item, taken)
+                elif isinstance(item, ChapterAction):
+                    self._chapter_actions[f"{plugin_id}.{item.action_id}"] = _Owned(
+                        plugin_id, title, item
+                    )
                 elif isinstance(item, DeleteChoices):
                     self._delete_choices[plugin_id] = _Owned(plugin_id, title, item)
                 elif isinstance(item, PluginDialog):
@@ -172,6 +207,30 @@ class PluginUiModel(QObject):
         self._revision += 1
         self.changed.emit()
 
+    def _add_shortcut(
+        self, plugin_id: str, title: str, shortcut: Shortcut, taken: dict[str, str]
+    ) -> None:
+        """Register a shortcut unless its sequence is in use; a refusal is logged and announced."""
+        key = f"{plugin_id}.{shortcut.shortcut_id}"
+        owner = taken.get(_sequence_key(shortcut.sequence))
+        if owner is not None:
+            _LOGGER.warning(
+                "Plugin %s: the shortcut %s is refused, %s already uses it.",
+                title,
+                shortcut.sequence,
+                owner,
+            )
+            marker = f"shortcut:{key}"
+            if marker not in self._reported:
+                self._reported.add(marker)
+                self.noticeRaised.emit(
+                    f"The plugin {title} cannot use the shortcut {shortcut.sequence}: "
+                    f"{owner} already uses it."
+                )
+            return
+        taken[_sequence_key(shortcut.sequence)] = title
+        self._shortcuts[key] = _Owned(plugin_id, title, shortcut)
+
     def _adopt(self, model: QObject | None) -> None:
         """Give a plugin object to this model, so the QML never takes ownership of it."""
         if model is not None and model.parent() is None:
@@ -194,7 +253,81 @@ class PluginUiModel(QObject):
             or self._pages
             or self._profile_sections
             or self._waiting
+            or self._export_targets
+            or self._shortcuts
+            or self._chapter_actions
         )
+
+    @Property(list, notify=changed)
+    def exportTargets(self) -> list[dict[str, str]]:
+        """The "Export playlist to" entries of the plugins: ``id`` and ``label``."""
+        return [
+            {"id": key, "label": owned.item.label} for key, owned in self._export_targets.items()
+        ]
+
+    @Slot(str, str)
+    def runExportTarget(self, key: str, playlist_id: str) -> None:
+        """Run an export target on a local playlist; a failure is announced, never raised."""
+        owned = self._export_targets.get(key)
+        if owned is not None:
+            self._guard(owned.plugin_title, "exporting a playlist", owned.item.run, playlist_id)
+
+    @Property(list, notify=changed)
+    def shortcuts(self) -> list[dict[str, str]]:
+        """The registered plugin shortcuts: ``id``, ``sequence``, ``label`` and ``plugin``."""
+        return [
+            {
+                "id": key,
+                "sequence": owned.item.sequence,
+                "label": owned.item.label,
+                "plugin": owned.plugin_title,
+            }
+            for key, owned in self._shortcuts.items()
+        ]
+
+    @Slot(str)
+    def runShortcut(self, key: str) -> None:
+        """Run a plugin shortcut on the graphical thread; a failure is announced, never raised."""
+        owned = self._shortcuts.get(key)
+        if owned is not None:
+            self._guard(owned.plugin_title, "running a shortcut", owned.item.run)
+
+    @Slot(str, dict, result=list)
+    def chapterActions(self, track_id: str, entry: Any) -> list[dict[str, str]]:
+        """The actions of the plugins for one entry of a tracklist: ``id`` and ``label``.
+
+        ``entry`` is the dictionary the QML holds for the entry. An action whose ``enabled`` is not
+        true for it, or raises, is left out.
+        """
+        chapter = _chapter_from_entry(entry)
+        shown: list[dict[str, str]] = []
+        for key, owned in self._chapter_actions.items():
+            if owned.item.enabled is not None:
+                enabled = self._guard(
+                    owned.plugin_title,
+                    "reading a chapter action",
+                    owned.item.enabled,
+                    track_id,
+                    chapter,
+                )
+                if not enabled:
+                    continue
+            shown.append({"id": key, "label": owned.item.label})
+        return shown
+
+    @Slot(str, str, int, dict)
+    def runChapterAction(self, key: str, track_id: str, index: int, entry: Any) -> None:
+        """Run a plugin's tracklist entry action; a failure is announced, never raised."""
+        owned = self._chapter_actions.get(key)
+        if owned is not None:
+            self._guard(
+                owned.plugin_title,
+                "running a chapter action",
+                owned.item.run,
+                track_id,
+                int(index),
+                _chapter_from_entry(entry),
+            )
 
     @Slot()
     def refresh(self) -> None:
@@ -323,6 +456,7 @@ class PluginUiModel(QObject):
                         "title": owned.item.title,
                         "plugin": owned.plugin_title,
                         "actions": _pane_actions(owned.item.actions),
+                        "dropKeys": list(owned.item.drop_keys),
                     }
                 )
         return found
@@ -337,6 +471,14 @@ class PluginUiModel(QObject):
         owned = self._sections.get(key)
         if owned is not None:
             self._run_pane_action(owned.plugin_title, owned.item.actions, action_id)
+
+    @Slot(str, str, str)
+    def dropOnSectionRow(self, key: str, row_id: str, payload: str) -> None:
+        """A drag of a plugin with one of the section's ``drop_keys`` landed on a row (plan 149)."""
+        owned = self._sections.get(key)
+        if owned is None or owned.item.on_drop is None:
+            return
+        self._guard(owned.plugin_title, "dropping on an item", owned.item.on_drop, row_id, payload)
 
     @Slot(str, str)
     def activateRow(self, key: str, row_id: str) -> None:
@@ -737,6 +879,48 @@ class PluginUiModel(QObject):
         if owned is not None:
             self._guard(owned.plugin_title, "dismissing a waiting item", owned.item.dismiss, row_id)
 
+    # ------------------------------------------------------------------ save dialogs
+
+    def request_save_file(
+        self,
+        plugin_id: str,
+        title: str,
+        suggested_name: str,
+        name_filters: Sequence[str],
+        folder: str,
+        on_chosen: Callable[[Path | None], None],
+    ) -> None:
+        """Ask the window for a save dialog; ``on_chosen`` gets the path or ``None`` (plan 149, C8).
+
+        The folder is used when it exists; otherwise the dialog starts in the Documents folder.
+        """
+        self._save_sequence += 1
+        request_id = str(self._save_sequence)
+        self._save_requests[request_id] = _SaveRequest(
+            self._titles.get(plugin_id, plugin_id), on_chosen
+        )
+        documents = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.DocumentsLocation
+        )
+        start = Path(folder) if folder and Path(folder).is_dir() else Path(documents)
+        self.saveFileRequested.emit(
+            request_id,
+            title,
+            suggested_name,
+            list(name_filters),
+            QUrl.fromLocalFile(str(start)).toString(),
+        )
+
+    @Slot(str, str)
+    def saveFileChosen(self, request_id: str, url: str) -> None:
+        """The answer of the save dialog: a file URL, or "" for a cancel (plan 149, C8)."""
+        request = self._save_requests.pop(request_id, None)
+        if request is None:
+            return
+        local = QUrl(url).toLocalFile() if url else ""
+        path = Path(local) if local else None
+        self._guard(request.plugin_title, "saving a file", request.on_chosen, path)
+
     # ------------------------------------------------------------------ dialogs
 
     def open_dialog(self, key: str, ref: str) -> None:
@@ -848,6 +1032,86 @@ class PluginUiModel(QObject):
                 self._reported.add(marker)
                 self.noticeRaised.emit(f"The plugin {plugin_title} failed while {what}: {error}")
             return None
+
+
+# The shortcuts of the core, as Qt writes them: a plugin shortcut may not reuse one of them. Keep in
+# step with components/AppShortcuts.qml, the Keyboard shortcuts page of Settings, and the keys the
+# core handles in its text fields and views (Ctrl+S saves the info panel, Ctrl+A selects all).
+CORE_SHORTCUT_SEQUENCES: tuple[str, ...] = (
+    "Space",
+    "Ctrl+Right",
+    "Ctrl+Left",
+    "Ctrl+B",
+    "Ctrl+Alt+B",
+    "Ctrl+Shift+E",
+    "Ctrl+,",
+    "Ctrl+\\",
+    "Ctrl+Shift+\\",
+    "Ctrl+I",
+    "Alt+Q",
+    "Alt+H",
+    "Ctrl+Tab",
+    "Ctrl+Shift+Tab",
+    "Ctrl+Alt+Left",
+    "Ctrl+Alt+Right",
+    "Ctrl+Alt+Up",
+    "Ctrl+Alt+Down",
+    "Ctrl+W",
+    "Ctrl+Shift+W",
+    "Ctrl+Shift+Left",
+    "Ctrl+Shift+Right",
+    "Alt+Left",
+    "Alt+Right",
+    "Ctrl+Z",
+    "Ctrl+S",
+    "Ctrl+A",
+    "Del",
+    "F11",
+    "PgDown",
+    "Down",
+    "PgUp",
+    "Up",
+    "Esc",
+    *(f"Alt+{number}" for number in range(1, 6)),
+    *(f"Ctrl+{number}" for number in range(1, 10)),
+)
+_KEY_ALIASES = {
+    "control": "ctrl",
+    "esc": "escape",
+    "del": "delete",
+    "pgup": "pageup",
+    "pgdown": "pagedown",
+}
+
+
+@dataclass(frozen=True)
+class _SaveRequest:
+    """A save dialog a plugin asked for: the title of the plugin and where the answer goes."""
+
+    plugin_title: str
+    on_chosen: Callable[[Path | None], None]
+
+
+def _sequence_key(sequence: str) -> str:
+    """The comparable form of a key sequence: lowercase, with the usual aliases of Qt's names."""
+    parts = (part.strip().lower() for part in sequence.split("+"))
+    return "+".join(_KEY_ALIASES.get(part, part) for part in parts)
+
+
+def _chapter_from_entry(entry: Any) -> Chapter:
+    """Rebuild the ``Chapter`` of a tracklist entry from the dictionary the QML holds for it."""
+    data: Mapping[str, Any] = entry if isinstance(entry, Mapping) else {}
+    try:
+        start = float(data.get("start", 0.0))
+    except (TypeError, ValueError):
+        start = 0.0
+    return Chapter(
+        start_seconds=start,
+        title=str(data.get("title", "")),
+        artist=str(data.get("artist", "")),
+        track_id=str(data.get("trackId", "")),
+        ref=str(data.get("ref", "")),
+    )
 
 
 def _pane_actions(actions: Sequence[PaneAction]) -> list[dict[str, str]]:

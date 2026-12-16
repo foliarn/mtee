@@ -5,6 +5,20 @@ All notable changes to MTEE are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Plugins can give a track a tracklist (`TrackChapters`): a chevron on its row unfolds the entries,
+  the fullscreen player shows a Tracklist card, and a click plays from that entry (plan 147).
+- Plugins can add targets under "Export playlist to" in a playlist's menu
+  (`PlaylistExportTarget`), send a file they wrote to the Recycle Bin (`files.recycle_file`) and
+  read the genres of library tracks (plan 147).
+- Plugins can read the track being played and play a library track from a position
+  (`context.player`), add keyboard shortcuts (`Shortcut`), add actions to a tracklist entry's menu
+  (`ChapterAction`), and replace a `.cue` file of the library through the Recycle Bin
+  (`files.replace_sidecar`); a chapter keeps a plugin reference (`Chapter.ref`) (plan 148).
+- Plugins can accept drags on the rows of a sidebar section (`SidebarSection(drop_keys, on_drop)`),
+  show a track in the library (`context.navigation.reveal_track`) and ask for a file to save through
+  the native save dialog (`context.dialogs.save_file`), with a new Transitions icon (plan 149).
+
 ## [0.3.1] - 2026-12-02
 
 ### Added

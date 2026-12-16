@@ -367,7 +367,11 @@ Rectangle {
                     { "action": "Save the tag changes in the info panel", "keys": "Ctrl+S" },
                     { "action": "Undo the last save", "keys": "Ctrl+Z" },
                     { "action": "Move the selected files to the Recycle Bin (Explorer only)", "keys": "Del" }
-                ]
+                ].concat(workspace.pluginUi.shortcuts.length > 0 ? [{ "header": "Plugins" }] : [])
+                    .concat(workspace.pluginUi.shortcuts.map(shortcut => ({
+                        "action": shortcut.label + " (" + shortcut.plugin + ")",
+                        "keys": shortcut.sequence
+                    })))
 
 
                 delegate: Item {

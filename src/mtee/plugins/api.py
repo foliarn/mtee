@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,6 +49,8 @@ __all__ = [
     "AvailabilityChanged",
     "CapabilityUnavailableError",
     "CellValue",
+    "Chapter",
+    "ChapterAction",
     "Contribution",
     "CreditCorrection",
     "Database",
@@ -57,6 +59,7 @@ __all__ = [
     "DeleteChoices",
     "DeleteRequest",
     "DeleteTone",
+    "DialogsAccess",
     "FileMoveError",
     "FileMoveResult",
     "FileOperations",
@@ -68,13 +71,17 @@ __all__ = [
     "LibraryScanned",
     "LibraryTrack",
     "LibraryTracks",
+    "NavigationAccess",
     "NonFileTrackError",
     "PaneAction",
     "PlayLogAccess",
     "PlayLogEvent",
     "PlayableSource",
+    "PlayerAccess",
+    "PlayingTrack",
     "PlaylistAccess",
     "PlaylistEntry",
+    "PlaylistExportTarget",
     "PlaylistInfo",
     "PlaylistMeta",
     "PlaylistSnapshot",
@@ -93,6 +100,7 @@ __all__ = [
     "RecycleOutcome",
     "SettingNotSyncedError",
     "SettingsPage",
+    "Shortcut",
     "SidebarSection",
     "SourceTrack",
     "SourceTrackEntry",
@@ -110,6 +118,7 @@ __all__ = [
     "TrackAction",
     "TrackAnalysisData",
     "TrackAvailability",
+    "TrackChapters",
     "TrackColumn",
     "TrackData",
     "TrackDataAccess",
@@ -154,7 +163,9 @@ class Contribution:
     ``PluginActivity``, ``SidebarSection``, ``TabKind``, ``TabAction``, ``TrackColumn``,
     ``TrackAction``, ``SettingsPage``, ``StartupTask``, ``LibraryScanned``,
     ``WaitingItems``, ``PluginDialog``, ``PlaylistMeta``, ``DeleteChoices``, ``TrackSource`` and
-    ``StatusItem``, ``TrackAvailability``, defined below. Plugin QML reaches
+    ``StatusItem``, ``TrackAvailability``, ``TrackChapters``, ``PlaylistExportTarget``,
+    ``Shortcut`` and ``ChapterAction``, defined
+    below. Plugin QML reaches
     the core components with ``import Mtee``; a contribution never names a QML type.
     """
 
@@ -171,6 +182,9 @@ class LibraryTrack:
     duration_us: int
     readable: bool
     isrc: str | None = None
+    genres: tuple[str, ...] = ()
+    # The cover image of the track for a plugin's QML (``image://artwork/...``), plan 148.
+    cover_url: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -440,6 +454,36 @@ class FileOperations(Protocol):
         ``NonFileTrackError`` for a track without a local file, ``FileNotFoundError`` when the
         file is missing, and ``LookupError`` for an unknown track. The path is valid only inside
         the block: keep nothing from it after the block ends.
+        """
+        ...
+
+    def recycle_file(self, path: Path) -> None:
+        """Send one regular file to the Windows Recycle Bin through the core's trash path.
+
+        The file must lie outside every library folder: a library file is removed through the
+        library's own flow (``recycle``), so the library and its history stay in step. Nothing is
+        ever permanently deleted; when the Recycle Bin is unavailable the call raises ``OSError``
+        and the file stays where it is. Optional capability (``API_VERSION`` stays 1).
+
+        Job thread only (``RuntimeError`` on the graphical thread). Raises ``FileNotFoundError``
+        when ``path`` is missing, ``ValueError`` when it is a folder, not a regular file, or lies
+        inside a library folder, and ``CapabilityUnavailableError`` in a context built without it.
+        """
+        ...
+
+    def replace_sidecar(self, path: Path, data: bytes) -> Path:
+        """
+        Replace the content of a sidecar file of the library (plan 148, C4): ``.cue`` only.
+
+        ``path`` must be an existing regular file inside a library folder, with an allowed suffix;
+        an audio file is always refused. ``data`` is written to a hidden temporary file of the same
+        folder and synced; the old file goes to the Recycle Bin, and the temporary file takes its
+        name. When the Recycle Bin refuses, the temporary file is removed and the old file stays.
+        When the rename fails after the old file went to the bin, ``OSError`` says where the old
+        file is and where the new content is. The library is not told: read the file again. Job
+        thread only (``RuntimeError`` on the graphical thread). Raises ``FileNotFoundError`` when
+        ``path`` is missing, ``ValueError`` when it is not a regular file, outside the library or of
+        another suffix, and ``OSError`` as above. Optional capability (``API_VERSION`` stays 1).
         """
         ...
 
@@ -811,6 +855,97 @@ class _UnavailableProfile:
         raise CapabilityUnavailableError("The profile is not available in this context.")
 
 
+@dataclass(frozen=True, slots=True)
+class PlayingTrack:
+    """The track loaded in the player: its library identifier, position and whether it plays."""
+
+    track_id: str
+    position_seconds: float
+    playing: bool
+
+
+class PlayerAccess(Protocol):
+    """The player of this MTEE, for a plugin that works with the recording being played (plan 148).
+
+    ``current()`` returns the track loaded in the player with its position in seconds and whether
+    it plays, or ``None`` when no track is loaded. It reads a snapshot and works from any thread.
+    ``play_at(track_id, seconds)`` plays a library track from ``seconds``: the queue becomes that
+    track, as a double-click does. It runs on the graphical thread (``RuntimeError`` elsewhere) and
+    raises ``LookupError`` for a track unknown to the library, without changing anything.
+    """
+
+    def current(self) -> PlayingTrack | None:
+        """The loaded track, its position and state, or ``None``. Any thread."""
+        ...
+
+    def play_at(self, track_id: str, seconds: float) -> None:
+        """Play ``track_id`` from ``seconds``. Graphical thread only."""
+        ...
+
+
+class _UnavailablePlayer:
+    def current(self) -> PlayingTrack | None:
+        raise CapabilityUnavailableError("The player is not available in this context.")
+
+    def play_at(self, track_id: str, seconds: float) -> None:
+        raise CapabilityUnavailableError("The player is not available in this context.")
+
+
+class NavigationAccess(Protocol):
+    """Where the core shows a track, for a plugin that points the user at it (plan 149, C6).
+
+    ``reveal_track(track_id)`` shows the track in the library as "Show in folder" does in the
+    track menu: the folder of its file is selected and nothing is played. It runs on the graphical
+    thread (``RuntimeError`` elsewhere) and raises ``LookupError`` for a track unknown to the
+    library, without changing anything.
+    """
+
+    def reveal_track(self, track_id: str) -> None:
+        """Show ``track_id`` in the library. Graphical thread only."""
+        ...
+
+
+class _UnavailableNavigation:
+    def reveal_track(self, track_id: str) -> None:
+        raise CapabilityUnavailableError("Navigation is not available in this context.")
+
+
+class DialogsAccess(Protocol):
+    """The dialogs of the core, for a plugin that asks the user for a file (plan 149, C8).
+
+    ``save_file(title, suggested_name, name_filters, on_chosen, folder="")`` opens the native save
+    dialog of the platform, with ``suggested_name`` in the name field and ``folder`` as the folder
+    it starts in when that folder exists. It runs on the graphical thread (``RuntimeError``
+    elsewhere) and returns at once: ``on_chosen(path)`` is called on the graphical thread with the
+    chosen ``Path``, or with ``None`` when the user cancels. ``name_filters`` read like the Qt
+    filters, for example ``["Rekordbox XML (*.xml)"]``. The platform asks before it overwrites a
+    file; the plugin still writes nothing outside the write services of the core.
+    """
+
+    def save_file(
+        self,
+        title: str,
+        suggested_name: str,
+        name_filters: Sequence[str],
+        on_chosen: Callable[[Path | None], None],
+        folder: str | Path = "",
+    ) -> None:
+        """Open the save dialog. Graphical thread only."""
+        ...
+
+
+class _UnavailableDialogs:
+    def save_file(
+        self,
+        title: str,
+        suggested_name: str,
+        name_filters: Sequence[str],
+        on_chosen: Callable[[Path | None], None],
+        folder: str | Path = "",
+    ) -> None:
+        raise CapabilityUnavailableError("Dialogs are not available in this context.")
+
+
 class TrackSourceAccess(Protocol):
     """The tracks this plugin provides without a file (plan 125.2), and nothing else.
 
@@ -1005,6 +1140,11 @@ class PluginContext:
     ``ffmpeg_path()`` returns the core's pinned ``ffmpeg`` executable; any thread may call it.
     ``profile`` reads and sets the display name and the avatar picture, see ``ProfileAccess``;
     it raises ``CapabilityUnavailableError`` in a context built without it.
+    ``player`` reads the track being played and plays a library track from a position (see
+    ``PlayerAccess``); it raises ``CapabilityUnavailableError`` in a context built without it.
+    ``navigation.reveal_track`` shows a track in the library and ``dialogs.save_file`` opens the
+    native save dialog (see ``NavigationAccess`` and ``DialogsAccess``); both raise
+    ``CapabilityUnavailableError`` in a context built without them.
     ``files.read_lease`` and ``ffmpeg_path()`` raise ``CapabilityUnavailableError`` in a context
     built without them (``ffmpeg_executable`` and the file-access coordinator). ``library.roots()``
     is part of ``library``, which every context has.
@@ -1047,6 +1187,12 @@ class PluginContext:
     waveforms: WaveformAccess = field(default_factory=_UnavailableWaveforms)
     # The display name and the avatar of the profile (remote plan 143 G); see ``ProfileAccess``.
     profile: ProfileAccess = field(default_factory=_UnavailableProfile)
+    # The track being played, and playing a track from a position (plan 148, C1): ``PlayerAccess``.
+    player: PlayerAccess = field(default_factory=_UnavailablePlayer)
+    # Showing a track in the library (plan 149, C6): ``NavigationAccess``.
+    navigation: NavigationAccess = field(default_factory=_UnavailableNavigation)
+    # The native save dialog (plan 149, C8): ``DialogsAccess``.
+    dialogs: DialogsAccess = field(default_factory=_UnavailableDialogs)
 
     @property
     def data_dir(self) -> Path:
@@ -1166,6 +1312,11 @@ class SidebarSection(Contribution):
     on_fold: Callable[[str, bool], None] | None = None
     count: Callable[[], int] | None = None
     expanded: bool | Callable[[], bool] = True
+    # Drop targets (plan 149, C5): the rows of the section accept a drag whose ``Drag.keys`` are
+    # among ``drop_keys``; ``on_drop(row_id, payload)`` runs on the graphical thread with the
+    # ``dragPayload`` of the drag source. Without ``drop_keys`` a row accepts no plugin drag.
+    drop_keys: tuple[str, ...] = ()
+    on_drop: Callable[[str, str], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1588,6 +1739,92 @@ class TrackAvailability(Contribution):
     """
 
     status: Callable[[Sequence[str]], Mapping[str, Availability]]
+
+
+# ------------------------------------------------------------------ tracklists (plan 147)
+
+
+@dataclass(frozen=True, slots=True)
+class Chapter:
+    """One entry of a tracklist: where it starts in the recording, and what it is.
+
+    ``track_id`` names the library track the entry is, when the plugin links it; the core then
+    offers the usual track menu for the entry. ``""`` means no link. ``ref`` is opaque data of the
+    plugin, for example the cue track number of the entry: the core keeps it and hands the whole
+    entry back to ``ChapterAction`` (plan 148). ``""`` when unused.
+    """
+
+    start_seconds: float
+    title: str
+    artist: str = ""
+    track_id: str = ""
+    ref: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class TrackChapters(Contribution):
+    """The tracklist of a track, drawn under its row and in the fullscreen player.
+
+    ``has_chapters(track_ids)`` receives track identifiers and returns the ones that have a
+    tracklist (any collection of identifiers). It runs on a job thread, once for a whole list of
+    rows, so it must be cheap: read the plugin's own data only. ``chapters(track_id)`` returns
+    the entries of one track, in any order (the core sorts them by ``start_seconds``); it runs on
+    a job thread when a row is unfolded or the track starts playing. A failure of either is
+    logged and counts as "no tracklist". A plugin declares ``TrackChapters`` at most once. When
+    several plugins provide it, the first one, in load order, that names a track answers for it.
+    """
+
+    chapters_id: str
+    has_chapters: Callable[[Sequence[str]], Collection[str]]
+    chapters: Callable[[str], Sequence[Chapter]]
+
+
+@dataclass(frozen=True, slots=True)
+class PlaylistExportTarget(Contribution):
+    """A way to export a local playlist, listed under "Export playlist to" in the playlist menu.
+
+    ``target_id`` is lowercase snake_case and ``label`` is the name shown in the menu.
+    ``run(playlist_id)`` runs on the graphical thread when the user picks it; slow work goes to
+    ``context.jobs``. A failure is logged and announced once, as other plugin failures are.
+    """
+
+    target_id: str
+    label: str
+    run: Callable[[str], None]
+
+
+@dataclass(frozen=True, slots=True)
+class Shortcut(Contribution):
+    """A keyboard shortcut of the plugin, handled by the window like the core's (plan 148, C2).
+
+    ``shortcut_id`` is lowercase snake_case; ``sequence`` is a key sequence as Qt writes it (for
+    example ``"Ctrl+T"``); ``label`` is the sentence Settings shows, with the plugin's name.
+    ``run()`` runs on the graphical thread. The shortcut is off while a text field has the focus. A
+    sequence that the core or an earlier plugin already uses is refused: it is logged and announced
+    once, and the plugin keeps running.
+    """
+
+    shortcut_id: str
+    sequence: str
+    label: str
+    run: Callable[[], None]
+
+
+@dataclass(frozen=True, slots=True)
+class ChapterAction(Contribution):
+    """An action of the menu of a tracklist entry (plan 148, C3).
+
+    ``run(track_id, chapter_index, chapter)`` runs on the graphical thread: ``track_id`` is the
+    recording the tracklist belongs to, ``chapter_index`` the position of the entry in it, and
+    ``chapter`` the entry (its ``ref`` is the plugin's data). ``enabled(track_id, chapter)`` decides
+    whether the action shows for that entry; ``None`` means always. A function that raises counts as
+    disabled, and the plugin's actions come first in the menu.
+    """
+
+    action_id: str
+    label: str
+    run: Callable[[str, int, Chapter], None]
+    enabled: Callable[[str, Chapter], bool] | None = None
 
 
 # ------------------------------------------------------------------ status bar (plan 125.5)

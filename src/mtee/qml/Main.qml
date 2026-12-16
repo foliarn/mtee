@@ -86,6 +86,12 @@ Window {
         sourceComponent: Component { PluginDialogHost { workspace: root.ws } }
     }
 
+    // The native save dialog that a plugin asks for (plan 149, C8).
+    Loader {
+        active: !shell.demoMode
+        sourceComponent: Component { PluginSaveDialog { workspace: root.ws } }
+    }
+
     // The install warning and the refusal of the Plugins view: they open from any view, the demo too.
     PluginInstallDialogs { workspace: root.ws }
 

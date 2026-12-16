@@ -143,7 +143,7 @@ core is reachable from it.
 | --- | --- |
 | `plugin_id` | The plugin's id. |
 | `database` | The shared `Database`. Use only your own tables. Each thread has its own connection. |
-| `library` | `track_ids()`, `tracks(ids)` (`LibraryTrack`: id, path, title, artists, album, `duration_us`, `readable`, `isrc`), `roots()` (`LibraryRoot`: `root_id`, `path`), `add_watched_folder(path)`, `add_root(path)` and `rescan(path)`. The last three on the graphical thread only. See "Library roots, read leases and ffmpeg". |
+| `library` | `track_ids()`, `tracks(ids)` (`LibraryTrack`: id, path, title, artists, album, `duration_us`, `readable`, `isrc`, `genres`, `cover_url` — an `image://artwork/…` source for a plugin's QML `Image`), `roots()` (`LibraryRoot`: `root_id`, `path`), `add_watched_folder(path)`, `add_root(path)` and `rescan(path)`. The last three on the graphical thread only. See "Library roots, read leases and ffmpeg". |
 | `playlists` | `create(name, track_ids)`, `replace_entries(playlist_id, track_ids, expected_revision=None)` (returns the new revision), `rename(playlist_id, name, expected_revision=None)` (returns the new revision), `entries(playlist_id)`, `read(playlist_id)`, `revision(playlist_id)`, `name(playlist_id)` (`None` when it is gone), `exists(playlist_id)` and `list()` (`PlaylistInfo` of every local playlist), through the core playlist service. See "Store access for sync". |
 | `jobs` | `submit(task, label=..., visible=..., summary=None)` and `cancel(job_id)` on the core job service. `summary(status)` (optional, `API_VERSION` stays 1) returns the one sentence the job ends with, for example `"Plugin Hello installed"` or `"12 files checked, 1 error"`. The core calls it once on the graphical thread when the job ends, with the terminal `JobStatus` (`completed`, `total`, `failure_total`, `state`, `error`); it may raise, and then the core writes the generic sentence (`<label>: done`, `<label>: 3 of 120 failed`, `<label>: cancelled`). Keep it cheap and free of Qt calls. A hidden job (`visible=False`) never notifies. |
 | `files` | The core write services: `move_track(track_id, root_id, relative_folder)`, `import_file(source, folder)`, `replace_content(track_id, source)` and `attach_file(track_id, source, folder)` (optional capabilities, see below) and `recycle(track_ids)` (the user confirms in the usual dialog). Never a file API on a music file. `read_lease(track_id)` is the one read access: a context manager that yields the path under a read lease. See "Library roots, read leases and ffmpeg" and below. |
@@ -158,6 +158,7 @@ core is reachable from it.
 | `open_tab(kind, ref)` | Opens, or focuses when it is already open, a tab of one of the plugin's own `TabKind` (`kind` starts with `<plugin_id>.`, another is refused and logged). Any thread; the tab opens on the graphical thread. |
 | `open_plugin_page(tab="")` | Opens the plugin's detail page in Plugins on one of its `SettingsPage` (`tab` is the `page_id`); `""` opens About. An unknown `tab` opens About and is logged. Any thread; the page opens on the graphical thread. |
 | `likes` | `liked_ids()`, `set_liked(track_ids, liked)` and `subscribe(callback)`: the liked tracks, with the rules of the interface's Like, see "Likes". Same error as the optional capabilities when absent. |
+| `player` | `current()` (the track loaded, its position and whether it plays; any thread) and `play_at(track_id, seconds)` (graphical thread), see "Player" below. Same error as the optional capabilities when absent. |
 | `profile` | `display_name()`, `avatar()`, `set_avatar(data, extension)` and `subscribe(callback)`: the display name and the avatar picture of the profile, see "Profile". Same error as the optional capabilities when absent. |
 | `play_log`, `track_data`, `synced_settings`, `database_snapshot` | The optional store capabilities for sync, see "Store access for sync". A context built without them raises `CapabilityUnavailableError` at the first call. |
 | `track_sources` | Stores the tracks the plugin provides without a file (`upsert`, `remove`, `list`, and the optional `adopt`), see "Track sources". Same error when absent. |
@@ -202,8 +203,58 @@ stays a source track. It holds the write lease of the track, is for the job thre
 `ValueError` when the track is not a source track of this plugin, when `source` lies in the library
 or `folder` is outside it, and `FileNotFoundError` when `source` is missing.
 
+`files.replace_sidecar(path, data) -> Path` (an optional capability, plan 148, `API_VERSION` stays 1)
+replaces the content of a sidecar file of the library, for example the `.cue` of a recording whose
+tracklist the plugin edits. `path` must be an existing regular file inside a library folder with the
+suffix `.cue` (the only allowed one); an audio file, a folder, a link, a file outside the library or a
+missing file is refused with `ValueError` or `FileNotFoundError`, and nothing changes. `data` is written
+to a hidden `.<name>.mtee-<uuid>.tmp` file of the same folder and synced; the old file goes to the
+Windows Recycle Bin through the core's trash path; then the temporary file takes its name. When the
+Recycle Bin refuses, the temporary file is removed and the old file stays (`OSError`). When the rename
+fails after the old file went to the bin, `OSError` names the bin and the temporary file that holds the
+new content, which is kept. The library is not told: the plugin reads the file again itself. Job thread
+only (`RuntimeError` on the graphical thread); `CapabilityUnavailableError` in a context built without
+the trash.
+
+`files.recycle_file(path)` (an optional capability, plan 147, `API_VERSION` stays 1) sends one
+regular file that lies **outside every library folder** to the Windows Recycle Bin through the
+core's trash path, for example a file the plugin wrote earlier and now replaces. It raises
+`ValueError` for a path inside a library folder, a folder or a link, `FileNotFoundError` when the
+file is missing, and `OSError` when the Recycle Bin refuses it; it never deletes permanently. Job
+thread only (`RuntimeError` on the graphical thread); `CapabilityUnavailableError` without the
+capability.
+
+### Player
+
+`context.player` (`PlayerAccess`, an optional capability, `API_VERSION` stays 1) reads and plays the
+library's tracks, for a plugin that works with the recording being played. `current()` returns
+`PlayingTrack(track_id, position_seconds, playing)` for the loaded track, or `None` when nothing is
+loaded; it reads the state the player publishes, so it works from any thread. `play_at(track_id,
+seconds)` plays a library track from `seconds` (0 when negative), with the queue a double-click on the
+track starts: the track's folder, from that track. It runs on the graphical thread only
+(`RuntimeError` elsewhere) and raises `LookupError` for a track unknown to the library, without
+changing anything. Both raise `CapabilityUnavailableError` in a context built without the player.
+
 The factory returns a `PluginService` with two methods: `contributions()`, returning a list of
 contributions, and `unload()`, which releases threads and files and leaves the data.
+
+### Navigation and dialogs
+
+`context.navigation` (`NavigationAccess`, an optional capability, `API_VERSION` stays 1) shows a
+library track. `reveal_track(track_id)` does what "Show in folder" does in the track menu: the folder
+of the track's file is selected and nothing is played. It runs on the graphical thread only
+(`RuntimeError` elsewhere) and raises `LookupError` for a track unknown to the library.
+
+`context.dialogs` (`DialogsAccess`, optional) asks the user for a file to write. `save_file(title,
+suggested_name, name_filters, on_chosen, folder="")` opens the platform's native save dialog with
+`suggested_name` in its name field and `name_filters` as Qt filters, for example
+`["Rekordbox XML (*.xml)"]`. `folder` is where the dialog starts when that folder exists; otherwise
+it starts in the Documents folder. It runs on the graphical thread only and returns at once: the
+core calls `on_chosen(path)` on the graphical thread with the chosen `Path`, or `on_chosen(None)`
+when the user cancels. The platform asks before it overwrites a file. The plugin writes the file
+itself, through its own jobs and the core's write services (section 8). A failing `on_chosen` is
+logged and does not stop the application. Both raise `CapabilityUnavailableError` in a context built
+without them.
 
 ### Library roots, read leases and ffmpeg
 
@@ -511,7 +562,7 @@ names a core QML type in it. Icons are icon names of the core (`music`, `repeat`
   registration; a function that raises counts as 0, or as hidden. The id may not be a core
   activity name.
 - `SidebarSection(section_id, title, activity, model, actions=(), activate=None, on_fold=None,
-  count=None, expanded=True)`: a collapsible section. `activity` is `"playlists"` (below the local
+  count=None, expanded=True, drop_keys=(), on_drop=None)`: a collapsible section. `activity` is `"playlists"` (below the local
   playlists), `"explorer"` or the `activity_id` of a `PluginActivity` of the same plugin. `model` is
   a `PluginRowsModel` the plugin keeps up to date; a row has `id` and `name`, and optionally
   `depth`, `kind` (`item` or `group`), `expanded`, `icon`, `tone`, `badge` and `count`.
@@ -521,6 +572,14 @@ names a core QML type in it. Icons are icon names of the core (`music`, `repeat`
   `count()` gives a badge drawn next to the section title (hidden at 0), read with `refresh_ui()`.
   `expanded` is the state of the section the first time it is shown: `True`, `False`, or a function
   read at that moment; after that the user's choice is kept.
+- Drops on the rows (plan 149): `drop_keys` is a tuple of non-empty texts, the QML `Drag.keys` the
+  item rows of the section accept (a group row accepts nothing). A drag source of the plugin sets
+  `Drag.keys` to one of them and a string property `dragPayload` on the `Drag` item. A row that
+  takes the drag is highlighted while the drag hovers it. On the drop, `on_drop(row_id, payload)`
+  runs on the graphical thread with the `dragPayload` of the source. `on_drop` is required with
+  `drop_keys`, and `drop_keys` alone with an `on_drop` is refused at registration. A drag without
+  one of the keys, such as a track drag of MTEE, is ignored by the rows. A raising `on_drop` is
+  logged and announced once, as the other callbacks of a section.
 - The rows of a `SidebarSection` are drawn as `NavItem` rows (plan 132.4): `regular` (52 px, the
   cover-like tile on the left, 2 px corners) in the Playlists list, `compact` (28 px) in a tree.
   The tile is the letter of the row's name when the row has no icon.
@@ -619,6 +678,33 @@ names a core QML type in it. Icons are icon names of the core (`music`, `repeat`
   cloud icon of the track lists; see "Track availability". At most one per plugin.
 - `StatusItem(item_id, icon, on_click=None)`: the plugin's item in the status bar, filled with
   `context.status_item`; see "Status item". At most one per plugin.
+- `TrackChapters(chapters_id, has_chapters, chapters)` (plan 147): the tracklist of a track, for
+  example a DJ recording described by a `.cue` file. `has_chapters(track_ids)` returns the ids among
+  `track_ids` that have one; `chapters(track_id)` returns a list of
+  `Chapter(start_seconds, title, artist="", track_id="", ref="")`. `ref` (plan 148) is data of the
+  plugin, for example the cue track number: the core keeps it and hands the entry back to
+  `ChapterAction`. Both run on a background thread, in
+  batches, and must stay cheap (the plugin's own tables). The core draws the rest: a chevron on the
+  track's row in every track list that unfolds the entries under it, and a Tracklist card in place
+  of the Artist card on the fullscreen player's second page. A click on an entry plays the track
+  from `start_seconds`; the entry playing is highlighted; an entry with a `track_id` (a library
+  track) opens the usual track menu on right-click. The core asks again after a library scan. At
+  most one per plugin; with several plugins, the first in load order that names a track owns it.
+- `PlaylistExportTarget(target_id, label, run)` (plan 147): an entry `label` under
+  "Export playlist to" in the context menu of a local playlist (not a folder, not Liked).
+  `run(playlist_id)` runs on the graphical thread and hands slow work to `jobs`. The submenu is
+  absent while no plugin declares a target.
+- `Shortcut(shortcut_id, sequence, label, run)` (plan 148): a keyboard shortcut handled by the window
+  like the core's. `sequence` is a key sequence as Qt writes it (`"Ctrl+T"`); `label` is the sentence
+  that Settings > Keyboard shortcuts shows, with the plugin's name after it. `run()` runs on the
+  graphical thread and is off while a text field has the focus. A sequence that the core or an
+  earlier plugin uses (compared without case, with the usual aliases such as `Esc` and `Escape`) is
+  refused: the shortcut is logged and announced once, and the plugin keeps running.
+- `ChapterAction(action_id, label, run, enabled=None)` (plan 148): an action of the menu of a
+  tracklist entry, drawn before the usual track items. `run(track_id, chapter_index, chapter)` runs on
+  the graphical thread; `chapter` is the `Chapter` of the entry, with its `ref`. `enabled(track_id,
+  chapter)` decides whether the action shows for that entry (`None` means always); a function that
+  raises counts as disabled and is announced once.
 
 `TrackListRow` rows, `TabKind` track list functions and `TrackColumn.value_fn` run on a **job
 thread** while a list loads. Keep them cheap, read only the plugin's own data (the database

@@ -38,6 +38,7 @@ Column {
             sectionKey: modelData.key
             title: modelData.title
             actions: modelData.actions
+            dropKeys: modelData.dropKeys || []
             showHeader: sections.coreActivity || sections.declared.length > 1
             rowSize: sections.rowSize
             readonly property var rowsModel: sections.ui.sectionModel(modelData.key)

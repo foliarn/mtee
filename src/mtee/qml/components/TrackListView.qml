@@ -235,6 +235,30 @@ FocusScope {
             workspace.selectTrack(trackId, "single", [])
     }
 
+    // The tracklists unfolded in this list (plan 147): the track identifiers, not saved.
+    property var unfoldedIds: []
+
+    function toggleChapters(trackId) {
+        const ids = unfoldedIds.slice()
+        const at = ids.indexOf(trackId)
+        if (at >= 0)
+            ids.splice(at, 1)
+        else
+            ids.push(trackId)
+        unfoldedIds = ids
+    }
+
+    // A chapter of the row's track: seek when that track plays, else play it from the chapter as
+    // a double click does (plan 147).
+    function playChapter(index, trackId, seconds) {
+        if (workspace.playingId === trackId) {
+            workspace.seek(seconds)
+            return
+        }
+        if (index >= 0 && index < orderedIds.length)
+            workspace.playTrackAt(orderedIds[index], source, modelBacked ? trackModel.rows : rows, seconds)
+    }
+
     function play(index) {
         if (index >= 0 && index < orderedIds.length) {
             if (modelBacked)
@@ -993,6 +1017,7 @@ FocusScope {
                     selected: view.selectionIds.indexOf(modelData.id) >= 0
                     playing: view.workspace.playingId === (modelData.trackId || modelData.id)
                     paused: !view.workspace.isPlaying
+                    expanded: view.unfoldedIds.indexOf(modelData.trackId || modelData.id) >= 0
                     current: view.activeFocus && list.currentIndex === index && view.selectionIds.length > 0
                     focusFrame: view.activeFocus
                     selectedAbove: index > 0 && view.selectionSet[view.orderedIds[index - 1]] === true
@@ -1004,12 +1029,14 @@ FocusScope {
                     onMarginClicked: { view.forceActiveFocus(); view.workspace.clearSelection(view.groupId) }
                     Rectangle {
                         anchors.left: parent.left; anchors.right: parent.right
-                        y: view.trackDropAfter ? parent.height - 3 : 0
+                        y: view.trackDropAfter ? trackRow.bandHeight - 3 : 0
                         height: 3; color: Theme.primary
                         visible: view.dropIndex === trackRow.index && view.trackDragActive
                     }
                     DropArea {
-                        anchors.fill: parent
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.top: parent.top
+                        height: trackRow.bandHeight
                         keys: ["mtee-playlist-entry"]
                         enabled: view.isPlaylist && view.tab.ref !== "liked"
                         onEntered: drag => {
@@ -1028,6 +1055,10 @@ FocusScope {
                     onPressed: (event) => view.press(index, event)
                     onLeftClicked: (event) => view.clickTrack(index, event)
                     onActivated: view.play(index)
+                    onChaptersToggled: view.toggleChapters(modelData.trackId || modelData.id)
+                    onChapterActivated: (seconds) => view.playChapter(index, modelData.trackId || modelData.id, seconds)
+                    onChapterContextRequested: (entry, entryIndex, x, y) =>
+                        chapterEntryMenu.open(trackRow, trackRow.localId, entry, entryIndex, x, y)
                     onToggleRequested: view.workspace.togglePlay()
                     onInfoRequested: {
                         view.workspace.selectTrack(modelData.id, "single", [])
@@ -1290,6 +1321,16 @@ FocusScope {
     AddToPlaylistMenu {
         id: playlistMenu
         workspace: view.workspace
+    }
+
+    // The right-click menu of a tracklist entry (plan 148, C3): the TrackMenu of a linked entry's
+    // track, with no list around it (so "Remove from this playlist" is not offered), or the
+    // plugin actions of an unlinked one.
+    ChapterEntryMenu {
+        id: chapterEntryMenu
+        workspace: view.workspace
+        trackMenuName: "chapterContextMenu"
+        actionMenuName: "chapterActionMenu"
     }
 
     component HeaderCell: Item {

@@ -14,16 +14,19 @@ from pathlib import Path
 from PySide6.QtCore import QAbstractItemModel
 
 from mtee.plugins.api import (
+    ChapterAction,
     Contribution,
     DeleteChoices,
     LibraryScanned,
     LibraryTracks,
     PaneAction,
+    PlaylistExportTarget,
     PlaylistMeta,
     PluginActivity,
     PluginDialog,
     ProfileSection,
     SettingsPage,
+    Shortcut,
     SidebarSection,
     StartupTask,
     StatusItem,
@@ -31,6 +34,7 @@ from mtee.plugins.api import (
     TabKind,
     TrackAction,
     TrackAvailability,
+    TrackChapters,
     TrackColumn,
     TrackSource,
     WaitingItems,
@@ -135,6 +139,34 @@ def check_contributions(plugin_id: str, contributions: Sequence[Contribution]) -
         _need_callable("track availability", "status", availability.status)
     if len(availabilities) > 1:
         raise ValueError("A plugin declares TrackAvailability at most once.")
+    chapter_providers = [item for item in contributions if isinstance(item, TrackChapters)]
+    for provider in chapter_providers:
+        _need_identifier("track chapters", provider.chapters_id)
+        _need_callable("track chapters", provider.chapters_id, provider.has_chapters)
+        _need_callable("track chapters", provider.chapters_id, provider.chapters)
+    if len(chapter_providers) > 1:
+        raise ValueError("A plugin declares TrackChapters at most once.")
+    export_targets = [item for item in contributions if isinstance(item, PlaylistExportTarget)]
+    for target in export_targets:
+        _need_identifier("playlist export target", target.target_id)
+        _need_text("playlist export target", target.target_id, target.label, "label")
+        _need_callable("playlist export target", target.target_id, target.run)
+    _unique("playlist export target", [item.target_id for item in export_targets])
+    shortcuts = [item for item in contributions if isinstance(item, Shortcut)]
+    for shortcut in shortcuts:
+        _need_identifier("shortcut", shortcut.shortcut_id)
+        _need_text("shortcut", shortcut.shortcut_id, shortcut.sequence, "sequence")
+        _need_text("shortcut", shortcut.shortcut_id, shortcut.label, "label")
+        _need_callable("shortcut", shortcut.shortcut_id, shortcut.run)
+    _unique("shortcut", [item.shortcut_id for item in shortcuts])
+    chapter_actions = [item for item in contributions if isinstance(item, ChapterAction)]
+    for action in chapter_actions:
+        _need_identifier("chapter action", action.action_id)
+        _need_text("chapter action", action.action_id, action.label, "label")
+        _need_callable("chapter action", action.action_id, action.run)
+        if action.enabled is not None:
+            _need_callable("chapter action", action.action_id, action.enabled)
+    _unique("chapter action", [item.action_id for item in chapter_actions])
 
 
 def _check_activity(activity: PluginActivity) -> None:
@@ -188,6 +220,24 @@ def _check_section(section: SidebarSection, own_activities: set[str]) -> None:
             f"The section {section.section_id} has an expanded value that is neither a bool "
             "nor a function."
         )
+    _check_drop(section)
+
+
+def _check_drop(section: SidebarSection) -> None:
+    """The drop keys and the drop function of a section (plan 149, C5): both or neither."""
+    if not isinstance(section.drop_keys, tuple):
+        raise ValueError(f"The section {section.section_id} has drop_keys that is not a tuple.")
+    for key in section.drop_keys:
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError(
+                f"The section {section.section_id} has a drop key that is not a non-empty text."
+            )
+    if section.drop_keys and section.on_drop is None:
+        raise ValueError(f"The section {section.section_id} has drop keys and no on_drop.")
+    if section.on_drop is not None and not section.drop_keys:
+        raise ValueError(f"The section {section.section_id} has an on_drop and no drop keys.")
+    if section.on_drop is not None:
+        _need_callable("sidebar section", section.section_id, section.on_drop)
 
 
 def _check_waiting(group: WaitingItems) -> None:

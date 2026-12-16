@@ -15,6 +15,8 @@ Column {
     property string sectionKey: ""
     property string title: ""
     property var actions: []
+    // The drag keys the rows accept (plan 149, C5): a plugin's drag with one of them drops on a row.
+    property var dropKeys: []
     property bool expanded: true
     property bool showHeader: true
     // The rows of the plugin's PluginRowsModel as one list.
@@ -186,6 +188,8 @@ Column {
             warning: modelData.tone === "warning"
             trailingText: modelData.count || ""
             trailingTone: warning ? "danger" : "muted"
+            // A drag the section accepts lights its row, as a track drag does on a playlist row.
+            dropTarget: rowDrop.containsDrag
             trailing: Rectangle {
                 objectName: "pluginRowBadge_" + row.modelData.id
                 visible: (row.modelData.badge || 0) > 0
@@ -219,6 +223,21 @@ Column {
                 next[item.id] = !expanded
                 section.folded = next
                 ui.foldRow(key, item.id, expanded)
+            }
+
+            // The drags of the plugin that carry one of the section's keys land on an item row
+            // (not a group). The source's dragPayload goes to the plugin's on_drop.
+            DropArea {
+                id: rowDrop
+                objectName: "pluginRowDrop_" + row.modelData.id
+                anchors.fill: parent
+                enabled: !row.isGroup && section.dropKeys.length > 0
+                keys: section.dropKeys
+                onDropped: drop => {
+                    const payload = drop.source ? String(drop.source.dragPayload || "") : ""
+                    if (payload.length > 0)
+                        section.ui.dropOnSectionRow(section.sectionKey, row.modelData.id, payload)
+                }
             }
         }
     }

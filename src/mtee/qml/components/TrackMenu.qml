@@ -28,6 +28,9 @@ ActionMenu {
     // The Fullscreen player opens the playlist chooser itself.
     property bool externalPlaylistChooser: false
     property var extraGroups: []
+    // The tracklist entry the menu was opened for (plan 148, C3): {recordingId, index, entry}.
+    // Its "chapter:" items run the plugin action of the entry; a track menu leaves it empty.
+    property var chapterContext: ({})
     // The captioned groups of the plugins for the selected rows: {header, label, key}.
     property var pluginItems: []
     property var artists: []
@@ -141,7 +144,11 @@ ActionMenu {
 
     onTriggered: (actionId) => {
         const targets = targetIds()
-        if (actionId === "addToQueue") {
+        if (actionId.indexOf("chapter:") === 0) {
+            workspace.pluginUi.runChapterAction(actionId.substring(8),
+                chapterContext.recordingId, chapterContext.index, chapterContext.entry)
+            menu.close()
+        } else if (actionId === "addToQueue") {
             workspace.enqueueTracks(queueTargets, queueSource, [])
         } else if (actionId === "addToPlaylist") {
             if (externalPlaylistChooser)

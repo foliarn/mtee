@@ -132,6 +132,13 @@ Item {
         const folders = pane.playlistsModel ? pane.playlistsModel.folders : []
         const moveTo = [{ "id": "move:", "label": "Playlists (root)" }]
             .concat(folders.map(folder => ({ "id": "move:" + folder.id, "label": folder.name })))
+        // The export targets are read each time the menu opens, so a plugin that starts or stops
+        // is listed (or not) at the next menu.
+        const exportItems = [{ "id": "export", "label": "Export…", "objectName": "playlistExportAction" }]
+        const targets = pane.exportTargets()
+        if (targets.length > 0)
+            exportItems.push({ "id": "exportTo", "label": "Export playlist to", "objectName": "playlistExportToAction",
+                "submenu": targets.map(target => ({ "id": "exportTo:" + target.id, "label": target.label })) })
         return [
             play,
             { "id": "edit", "items": [
@@ -141,19 +148,26 @@ Item {
                 { "id": "pin", "label": entry.pinned === true ? "Unpin" : "Pin", "objectName": "playlistPinAction" },
                 { "id": "moveTo", "label": "Move to folder", "submenu": moveTo, "objectName": "playlistMoveAction" }
             ] },
-            { "id": "export", "items": [
-                { "id": "export", "label": "Export…", "objectName": "playlistExportAction" }
-            ] },
+            { "id": "export", "items": exportItems },
             { "id": "delete", "items": [
                 { "id": "delete", "label": "Delete…", "danger": true, "objectName": "playlistDeleteAction" }
             ] }
         ]
     }
 
+    // The "Export playlist to" targets of the plugins (plan 147); empty when none runs.
+    function exportTargets() {
+        return pane.workspace.pluginUi ? pane.workspace.pluginUi.exportTargets : []
+    }
+
     function runMenuAction(actionId) {
         const entry = pane.contextEntry
         const id = String(entry.id || "")
         const model = pane.playlistsModel
+        if (actionId.indexOf("exportTo:") === 0) {
+            pane.workspace.pluginUi.runExportTarget(actionId.substring(9), id)
+            return
+        }
         if (!model)
             return
         if (actionId.indexOf("move:") === 0) {

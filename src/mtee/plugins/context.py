@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import threading
+import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -22,7 +24,9 @@ from mtee.domain.artist_index import OVERRIDE_MODES, split_credit_parts
 from mtee.domain.artists import clean_name, normalize_key
 from mtee.domain.job_summaries import SummaryFn
 from mtee.domain.musical_key import MusicalKey
+from mtee.domain.playback import PlaybackState
 from mtee.domain.source_tracks import NonFileTrackError, SourceTrack, SourceTrackEntry
+from mtee.domain.time import MICROSECONDS_PER_SECOND
 from mtee.domain.tracks import TrackId
 from mtee.domain.waveform import WaveformPoints
 from mtee.models.status_bar_model import StatusBarModel, StatusState, make_status_state
@@ -42,6 +46,7 @@ from mtee.plugins.api import (
     JobTask,
     LibraryRoot,
     LibraryTrack,
+    PlayingTrack,
     PlaylistEntry,
     PlaylistInfo,
     PlaylistSnapshot,
@@ -68,6 +73,7 @@ from mtee.services.jobs import JobService
 from mtee.services.playlist_service import PlaylistService
 from mtee.services.profile_service import ProfileService
 from mtee.services.track_identity import TrackIdentity
+from mtee.services.trash_service import TrashService, TrashServiceError
 
 __all__ = ["PluginHost", "RecycleRequests", "RootActions"]
 
@@ -104,6 +110,9 @@ class PluginHost(QObject):
     pluginPageRequested = Signal(str, str)
     # The track identifiers whose availability changed, or None for every track (plan 125.3).
     availabilityChanged = Signal(object)
+    # A plugin asked for a save dialog (plan 149, C8): plugin id, dialog title, suggested name,
+    # the name filters, the folder ("" for the platform's), and the callback of the answer.
+    saveFileRequested = Signal(str, str, str, object, str, object)
     _callRequested = Signal(object)
 
     def __init__(
@@ -134,9 +143,24 @@ class PluginHost(QObject):
         track_identity: TrackIdentity | None = None,
         track_files_changed: Callable[[Sequence[str]], None] | None = None,
         profile: ProfileService | None = None,
+        trash: TrashService | None = None,
+        playback: Callable[[], PlaybackState] | None = None,
+        play_track_at: Callable[[str, float], None] | None = None,
+        reveal_track: Callable[[str, str], None] | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
+        # The player behind ``context.player`` (plan 148, C1): ``playback`` reads the immutable
+        # state the player publishes, ``play_track_at`` is the workspace's play path for one track.
+        # Without both, the capability raises CapabilityUnavailableError.
+        self._playback = playback
+        self._play_track_at = play_track_at
+        # The workspace's "Show in folder" behind ``navigation.reveal_track`` (plan 149, C6): it
+        # receives the track id and the source ("" for the folder of the file).
+        self._reveal_track = reveal_track
+        # The Recycle Bin behind ``files.recycle_file`` (plan 147). Without one, the call raises
+        # CapabilityUnavailableError.
+        self._trash = trash
         # The profile service behind ``context.profile`` (remote plan 143 G). It must be the one the
         # Profile page uses: its listeners tell the page about a plugin's change. Without one, the
         # capability raises CapabilityUnavailableError.
@@ -220,6 +244,7 @@ class PluginHost(QObject):
                 identity=self._track_identity,
                 plugin_id=plugin_id,
                 changed=self._files_changed,
+                trash=self._trash,
             ),
             settings=_ScopedSettings(self._settings, plugin_id),
             base_dir=self._data_dir / PLUGIN_DATA_DIRECTORY / plugin_id,
@@ -277,7 +302,32 @@ class PluginHost(QObject):
             capabilities["profile"] = _Profile(
                 self._profile, self._call_later, self._require_job_thread
             )
+        if self._playback is not None and self._play_track_at is not None:
+            capabilities["player"] = _Player(
+                self._playback, self._play_track_at, self._library, self._require_graphical_thread
+            )
+        if self._reveal_track is not None:
+            capabilities["navigation"] = _Navigation(
+                self._library, self._reveal_track, self._require_graphical_thread
+            )
+        capabilities["dialogs"] = _Dialogs(
+            plugin_id, self._save_file, self._require_graphical_thread
+        )
         return capabilities
+
+    def _save_file(
+        self,
+        plugin_id: str,
+        title: str,
+        suggested_name: str,
+        name_filters: Sequence[str],
+        folder: str,
+        on_chosen: Callable[[Path | None], None],
+    ) -> None:
+        """Hand a save dialog request to the window; graphical thread only (plan 149, C8)."""
+        self.saveFileRequested.emit(
+            plugin_id, title, suggested_name, list(name_filters), folder, on_chosen
+        )
 
     def _helper_setup(self, plugin_id: str) -> HelperSetup:
         """Return the helper setup of ``plugin_id``; empty before a manager is attached."""
@@ -432,6 +482,8 @@ class _Library:
                     duration_us=snapshot.technical.duration_us or 0,
                     readable=source.status == "readable",
                     isrc=snapshot.isrc,
+                    genres=snapshot.genre,
+                    cover_url=f"image://artwork/{track_id}/{source.revision.generation}",
                 )
             )
         return found
@@ -603,7 +655,9 @@ class _Files:
         identity: TrackIdentity | None = None,
         plugin_id: str = "",
         changed: Callable[[Sequence[str]], None] = lambda track_ids: None,
+        trash: TrashService | None = None,
     ) -> None:
+        self._trash = trash
         self._file_moves = file_moves
         self._recycle = recycle
         self._call_later = call_later
@@ -653,6 +707,90 @@ class _Files:
             raise CapabilityUnavailableError("Read leases are not available in this context.")
         self._require_job_thread("read_lease")
         return _hold_read_lease(coordinator, self._library, track_id, self._purpose)
+
+    def recycle_file(self, path: Path) -> None:
+        trash = self._trash
+        if trash is None:
+            raise CapabilityUnavailableError(
+                "Sending a file to the Recycle Bin is not available here."
+            )
+        self._require_job_thread("recycle_file")
+        target = Path(path)
+        if not target.exists():
+            raise FileNotFoundError(f"The file to recycle is missing: {target}")
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(f"Only a regular file can be recycled this way: {target}")
+        if _inside_a_root(target, self._library.roots()):
+            raise ValueError(
+                f"The file {target} is in a library folder; remove it through the library instead."
+            )
+        try:
+            trash.recycle(target)
+        except TrashServiceError as error:
+            raise OSError(f"The file could not be sent to the Recycle Bin: {error}") from error
+
+    def replace_sidecar(self, path: Path, data: bytes) -> Path:
+        trash = self._trash
+        if trash is None:
+            raise CapabilityUnavailableError("Replacing a sidecar file is not available here.")
+        self._require_job_thread("replace_sidecar")
+        target = Path(path)
+        if not target.exists():
+            raise FileNotFoundError(f"The file to replace is missing: {target}")
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(f"Only a regular file can be replaced this way: {target}")
+        if not _inside_a_root(target, self._library.roots()):
+            raise ValueError(
+                f"The file {target} is outside the library folders; only a library sidecar "
+                "can be replaced this way."
+            )
+        if target.suffix.lower() not in SIDECAR_SUFFIXES:
+            allowed = ", ".join(sorted(SIDECAR_SUFFIXES))
+            raise ValueError(f"Only a sidecar file of {allowed} can be replaced: {target}")
+        temporary = target.parent / f".{target.name}.mtee-{uuid.uuid4()}.tmp"
+        _write_synced(temporary, bytes(data))
+        try:
+            trash.recycle(target)
+        except TrashServiceError as error:
+            _remove_quietly(temporary)
+            raise OSError(f"The file could not be sent to the Recycle Bin: {error}") from error
+        try:
+            os.replace(temporary, target)
+        except OSError as error:
+            # The old file is in the bin already: the temporary file stays, with the new content.
+            raise OSError(
+                f"The previous file {target} is in the Recycle Bin, and the new content is at "
+                f"{temporary}; it was not put in place: {error}"
+            ) from error
+        return target
+
+
+# The sidecar files a plugin may replace with files.replace_sidecar (never an audio suffix).
+SIDECAR_SUFFIXES = frozenset({".cue"})
+
+
+def _write_synced(path: Path, content: bytes) -> None:
+    """Create ``path`` (never over an existing file), write ``content`` and sync it to disk."""
+    try:
+        with path.open("xb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        _remove_quietly(path)
+        raise
+
+
+def _remove_quietly(path: Path) -> None:
+    """Remove a temporary file of ours; a failure to remove it is not the error to report."""
+    with suppress(OSError):
+        path.unlink(missing_ok=True)
+
+
+def _inside_a_root(path: Path, roots: Sequence[Mapping[str, Any]]) -> bool:
+    """Return whether ``path`` lies inside one of the library folders ``roots``."""
+    wanted = Path(normalize_path(str(path)))
+    return any(wanted.is_relative_to(Path(normalize_path(str(root["path"])))) for root in roots)
 
 
 @contextmanager
@@ -1084,6 +1222,107 @@ class _Profile:
             self._call_later(callback)
 
         return self._service.add_listener(announce)
+
+
+class _Player:
+    """The player of the plugin (plan 148, C1).
+
+    ``current`` reads the state the player publishes: an immutable snapshot that the player
+    replaces on the graphical thread, so any thread may read it. ``play_at`` hands the track to the
+    workspace's play path, the one of a double-click, and runs on the graphical thread only.
+    """
+
+    def __init__(
+        self,
+        playback: Callable[[], PlaybackState],
+        play_track_at: Callable[[str, float], None],
+        library: LibraryRepository,
+        require_graphical_thread: Callable[[str], None],
+    ) -> None:
+        self._playback = playback
+        self._play_track_at = play_track_at
+        self._library = library
+        self._require_graphical_thread = require_graphical_thread
+
+    def current(self) -> PlayingTrack | None:
+        state = self._playback()
+        if not state.current_id:
+            return None
+        return PlayingTrack(
+            track_id=state.current_id,
+            position_seconds=state.position_us / MICROSECONDS_PER_SECOND,
+            playing=state.is_playing,
+        )
+
+    def play_at(self, track_id: str, seconds: float) -> None:
+        self._require_graphical_thread("player.play_at")
+        wanted = str(track_id)
+        if not self._library.track(wanted):
+            raise LookupError(f"Track {wanted} is not in the library.")
+        self._play_track_at(wanted, max(0.0, float(seconds)))
+
+
+class _Navigation:
+    """``PluginContext.navigation`` (plan 149, C6): shows a library track as "Show in folder" does.
+
+    ``reveal_track`` is the workspace's ``revealTrack``; the source is empty, so the folder of the
+    file is shown. It runs on the graphical thread only.
+    """
+
+    def __init__(
+        self,
+        library: LibraryRepository,
+        reveal_track: Callable[[str, str], None],
+        require_graphical_thread: Callable[[str], None],
+    ) -> None:
+        self._library = library
+        self._reveal_track = reveal_track
+        self._require_graphical_thread = require_graphical_thread
+
+    def reveal_track(self, track_id: str) -> None:
+        self._require_graphical_thread("navigation.reveal_track")
+        wanted = str(track_id)
+        if not self._library.track(wanted):
+            raise LookupError(f"Track {wanted} is not in the library.")
+        self._reveal_track(wanted, "")
+
+
+class _Dialogs:
+    """``PluginContext.dialogs`` (plan 149, C8): the native save dialog, opened by the window.
+
+    The request goes to the window through ``save_file_requested``; the answer comes back on the
+    graphical thread through the callback. It runs on the graphical thread only.
+    """
+
+    def __init__(
+        self,
+        plugin_id: str,
+        save_file_requested: Callable[
+            [str, str, str, Sequence[str], str, Callable[[Path | None], None]], None
+        ],
+        require_graphical_thread: Callable[[str], None],
+    ) -> None:
+        self._plugin_id = plugin_id
+        self._save_file_requested = save_file_requested
+        self._require_graphical_thread = require_graphical_thread
+
+    def save_file(
+        self,
+        title: str,
+        suggested_name: str,
+        name_filters: Sequence[str],
+        on_chosen: Callable[[Path | None], None],
+        folder: str | Path = "",
+    ) -> None:
+        self._require_graphical_thread("dialogs.save_file")
+        self._save_file_requested(
+            self._plugin_id,
+            str(title),
+            str(suggested_name),
+            list(name_filters),
+            str(folder),
+            on_chosen,
+        )
 
 
 class _Snapshots:

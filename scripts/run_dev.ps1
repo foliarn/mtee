@@ -7,7 +7,8 @@ Starts the current branch (normally `dev`) on the standard data folder
 (%APPDATA%\MTEE\MTEE): your library, playlists, settings and the plugins' state are the
 everyday ones, so nothing has to be set up again. The MTEE Remote plugin comes from the sibling
 checkout `..\mtee-remote` (its `plugins\` folder), which is not part of this repository; it is
-passed only when that folder exists. The `plugins\` folder of this repository is passed when it
+passed only when that folder exists; so are the marketplace plugins of the sibling checkout
+`..\mtee-plugins` (its `plugins\` folder, for example Rekordbox). The `plugins\` folder of this repository is passed when it
 exists. Switch a plugin on once in the Plugins view and it stays on.
 
 The core writes a safety copy of the database before each migration. With -Backup, a copy is
@@ -44,10 +45,11 @@ if ($Backup) {
     Write-Host "Backup: $copy"
 }
 
-# Plugin folders: the MTEE Remote plugin lives in the sibling checkout, and this repository's own
+# Plugin folders: MTEE Remote and the marketplace plugins live in sibling checkouts, and this repository's own
 # plugins\ folder is passed only if it still exists. Each folder that exists is one --plugin-dir.
 $pluginDirs = @(
     (Join-Path (Split-Path -Parent $repo) 'mtee-remote\plugins'),
+    (Join-Path (Split-Path -Parent $repo) 'mtee-plugins\plugins'),
     (Join-Path $repo 'plugins')
 ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
 $pluginArgs = @()

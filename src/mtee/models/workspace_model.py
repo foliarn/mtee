@@ -1779,6 +1779,8 @@ class WorkspaceModel(QObject):
         host.tabRequested.connect(self.openPluginTab)
         host.pluginPageRequested.connect(self.openPluginPage)
         host.availabilityChanged.connect(self._on_availability_changed)
+        # The save dialogs of the plugins (plan 149, C8) are drawn by the window's dialog host.
+        host.saveFileRequested.connect(self._plugin_ui.request_save_file)
         host.attach_status_bar(self._status_bar)
 
     def attach_availability(
@@ -4091,6 +4093,23 @@ class WorkspaceModel(QObject):
     @Slot(str, str)
     @Slot(str, str, list)
     def playTrack(self, track_id: str, source: str, rows: list | None = None) -> None:
+        self._play_track(track_id, source, rows, 0.0)
+
+    @Slot(str, str, list, float)
+    def playTrackAt(self, track_id: str, source: str, rows: list, seconds: float) -> None:
+        """Play a track of a list from ``seconds`` (a chapter of its tracklist, plan 147)."""
+        self._play_track(track_id, source, rows, max(0.0, float(seconds)))
+
+    def play_track_from(self, track_id: str, seconds: float) -> None:
+        """Play one library track from ``seconds``, for a plugin (plan 148, C1).
+
+        The queue is the one a double-click on the track starts: its folder, from the track.
+        """
+        self._play_track(track_id, "", None, max(0.0, float(seconds)))
+
+    def _play_track(
+        self, track_id: str, source: str, rows: list | None, start_seconds: float
+    ) -> None:
         self._cancel_explorer_track_action()
         plugin_kind, _, plugin_ref = source.partition(":")
         plugin_list = self._plugin_ui.is_track_list_kind(plugin_kind)
@@ -4116,7 +4135,7 @@ class WorkspaceModel(QObject):
                 return
             ids, chosen_index, title, playable = playback_args
             if self._player is not None:
-                self._player.playQueueWithRows(ids, chosen_index, source, title, playable)
+                self._start_queue(ids, chosen_index, source, title, playable, start_seconds)
             return
         supplied_rows = (
             [dict(row) for row in rows if isinstance(row, dict)] if rows is not None else None
@@ -4155,9 +4174,30 @@ class WorkspaceModel(QObject):
             if track_id not in order:
                 order.append(track_id)
             title = self._playback_source_title(source, track)
-            self._player.playQueueWithRows(order, order.index(track_id), source, title, folder_rows)
+            self._start_queue(
+                order, order.index(track_id), source, title, folder_rows, start_seconds
+            )
         else:
             self._set_message("The audio runtime is unavailable.")
+
+    def _start_queue(
+        self,
+        track_ids: list[str],
+        start_index: int,
+        source: str,
+        title: str,
+        tracks: list,
+        start_seconds: float,
+    ) -> None:
+        """Hand the queue to the player; a start after the beginning seeks once it can."""
+        if self._player is None:
+            return
+        if start_seconds > 0:
+            self._player.play_queue_with_rows_at(
+                track_ids, start_index, source, title, tracks, start_seconds
+            )
+        else:
+            self._player.playQueueWithRows(track_ids, start_index, source, title, tracks)
 
     @Slot(str, str, list)
     def playTrackFromRows(self, track_id: str, source: str, rows: list) -> None:
@@ -4516,6 +4556,11 @@ class WorkspaceModel(QObject):
                 self._set_message(msg)
             self._persist()
             root = self._roots_by_id.get(root_id)
+            if root is None:
+                # A list of folders read before this folder was added may have replaced the map.
+                root = next(
+                    (dict(r) for r in self._library.roots() if str(r["id"]) == root_id), None
+                )
             if root is not None and result.get("complete") and not result.get("cancelled"):
                 self._plugin_ui.library_scanned(Path(str(root["path"])))
         finally:

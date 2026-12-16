@@ -552,8 +552,13 @@ class PlayerService(QObject):
         source: str = "",
         source_title: str = "",
         tracks: list[dict[str, Any]] | None = None,
+        start_position_us: int = 0,
     ) -> None:
-        """Copy the visible order now; later view changes cannot mutate this queue."""
+        """Copy the visible order now; later view changes cannot mutate this queue.
+
+        ``start_position_us`` starts the chosen track playing at that position, once it can seek
+        (a chapter of a tracklist, plan 147); 0 starts it at the beginning.
+        """
         ids = tuple(str(track_id) for track_id in track_ids)
         if not ids or not 0 <= start_index < len(ids):
             return
@@ -585,7 +590,7 @@ class PlayerService(QObject):
         self._queue = self._queue.start_context(
             entries, start_index, source=source, source_title=source_title
         )
-        self._open_queue_current()
+        self._open_queue_current(restore_position_us=max(0, int(start_position_us)))
         self._trim_track_rows()
 
     def enqueue_tracks(
@@ -1082,6 +1087,9 @@ class PlayerService(QObject):
         if initially_paused:
             self._pause_requested_session_id = session_id
             self._restore_seek = (session_id, max(0, restore_position_us))
+        elif restore_position_us > 0:
+            # The track plays on from here; the seek waits until the file can seek (plan 147).
+            self._restore_seek = (session_id, restore_position_us)
         _LOGGER.debug("Playback request session=%s track=%s", session_id, track_id)
         current_source = self._state.source if source is None else source
         current_title = self._state.source_title if source_title is None else source_title
@@ -1633,7 +1641,10 @@ class PlayerService(QObject):
         pending = self._restore_seek
         if pending is None or pending[0] != self._state.session_id:
             return
-        if self._state.status is not PlaybackStatus.PAUSED or not self._state.seekable:
+        # A paused restore waits in PAUSED; a start position (plan 147) is applied while it plays.
+        if self._state.status not in (PlaybackStatus.PLAYING, PlaybackStatus.PAUSED):
+            return
+        if not self._state.seekable:
             return
         duration = self._state.duration_us
         if duration is None or self._backend is None:

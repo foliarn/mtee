@@ -45,7 +45,7 @@ Rectangle {
         id: hitArea
         x: row.columns.padding
         width: row.width - 2 * row.columns.padding
-        height: row.height
+        height: row.bandHeight
     }
     DragHandler {
         id: trackDrag
@@ -90,18 +90,41 @@ Rectangle {
     signal contextRequested(real x, real y)
     signal infoRequested()
     signal playlistRequested(var anchor)
+    // The tracklist (plan 147, A2). The view says whether this row is unfolded; the entries come
+    // from ChaptersModel and are read when the row unfolds. The line of the row is ``bandHeight``
+    // tall and every cell sits in ``band``; the tracklist hangs below it.
+    property bool expanded: false
+    readonly property real bandHeight: Theme.rowHeight
+    readonly property bool hasChapters: { chapters.revision; return chapters.has(localId) }
+    property real titleX: 0
+    property var chapterEntries: []
+    property bool chapterLoading: false
+    readonly property int currentChapter: expanded && playing
+        ? chapters.currentIndex(chapterEntries, workspace.position) : -1
+    signal chaptersToggled()
+    signal chapterActivated(real seconds)
+    signal chapterContextRequested(var entry, int index, real x, real y)
 
-    height: Theme.rowHeight
+    height: bandHeight + (chapterBlock.visible ? chapterBlock.height : 0)
     // A row without a local file is greyed cell by cell, so the badge of a plugin column and the
     // buttons of the row stay readable.
     color: "transparent"
     Accessible.name: row.track.title + (row.track.artist.length > 0 ? " — " + row.track.artist : "")
 
+    // The line of the row: the cells are anchored to it, so a tracklist below does not move them.
+    Item {
+        id: band
+        x: 0
+        y: 0
+        width: row.width
+        height: row.bandHeight
+    }
+
     // Highlight and focus frame span the table columns, not the whole viewport.
     Rectangle {
         x: row.columns.padding
         width: row.frameRight - row.columns.padding
-        height: parent.height
+        height: row.bandHeight
         color: row.selected ? Theme.selection : row.hovered ? Theme.surface : "transparent"
     }
 
@@ -112,7 +135,7 @@ Rectangle {
         z: 1
         x: row.columns.padding
         width: row.frameRight - row.columns.padding
-        height: parent.height
+        height: row.bandHeight
         readonly property bool edgeTop: !(row.selected && row.selectedAbove)
         readonly property bool edgeBottom: !(row.selected && row.selectedBelow)
         visible: row.current || (row.selected && row.focusFrame)
@@ -167,7 +190,7 @@ Rectangle {
         id: playButton
         objectName: "trackPlayButton"
         x: row.columns.padding
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenter: band.verticalCenter
         width: 32; height: 32
         visible: row.available && (row.hovered || row.playing)
         hoverBackground: false
@@ -183,7 +206,7 @@ Rectangle {
         objectName: "trackNumber"
         x: row.columns.padding
         width: row.columns.playSlot
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenter: band.verticalCenter
         opacity: row.available ? 1 : 0.55
         visible: !playButton.visible && row.track.number !== undefined
         horizontalAlignment: Text.AlignHCenter
@@ -197,7 +220,7 @@ Rectangle {
     Row {
         id: rowCells
         x: row.columns.padding + row.columns.playSlot + row.columns.gap
-        height: parent.height
+        height: band.height
         spacing: row.columns.gap
 
         Repeater {
@@ -232,7 +255,7 @@ Rectangle {
                     && row.track.plugin[columnKey] !== undefined ? row.track.plugin[columnKey] : null
 
                 width: modelData.width
-                height: row.height
+                height: row.bandHeight
                 opacity: row.available || pluginCell !== null ? 1 : 0.55
 
                 // A plugin cell is text: its badge sits at the left of the column (U19).
@@ -274,7 +297,16 @@ Rectangle {
                     source: row.track.coverUrl || ""
                 }
 
+                // The tracklist of the row hangs under the title: the title column is its indent.
+                Binding {
+                    when: field.columnKey === "title"
+                    target: row
+                    property: "titleX"
+                    value: field.x + rowCells.x + (cover.visible ? Theme.coverSize + 10 : 0)
+                }
+
                 Column {
+                    id: titleColumn
                     visible: field.columnKey === "title"
                     anchors.left: cover.visible ? cover.right : parent.left
                     anchors.leftMargin: cover.visible ? 10 : 0
@@ -283,7 +315,8 @@ Rectangle {
                     spacing: 2
 
                     Text {
-                        width: parent.width
+                        id: titleLabel
+                        width: parent.width - (chapterToggle.visible ? chapterToggle.width + 2 : 0)
                         text: row.track.title
                         elide: Text.ElideRight
                         color: row.playing ? Theme.primary : Theme.textPrimary
@@ -300,6 +333,25 @@ Rectangle {
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSizeSecondary
                     }
+                }
+
+                // The tracklist toggle (plan 147, A2) follows the title of a track that has one. It
+                // takes room from the title only, so the other columns do not move.
+                IconButton {
+                    id: chapterToggle
+                    // One toggle per cell, only the title cell's shows; the name is the title's.
+                    objectName: field.columnKey === "title" ? "trackChapters_" + row.localId : ""
+                    visible: field.columnKey === "title" && row.hasChapters
+                    x: titleColumn.x + Math.min(titleLabel.contentWidth, titleLabel.width) + 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 22; height: 22
+                    hoverBackground: false
+                    icon: row.expanded ? "chevron-down" : "chevron-right"
+                    iconSize: 14
+                    iconColor: row.expanded ? Theme.textPrimary : Theme.textSecondary
+                    hoverColor: Theme.textPrimary
+                    tip: row.expanded ? "Hide tracklist" : "Show tracklist"
+                    onClicked: row.chaptersToggled()
                 }
 
                 // The Key badge stays at the left of its column when the column widens (U19).
@@ -340,7 +392,7 @@ Rectangle {
         objectName: "trackActions"
         x: row.columns.actionsX
         width: row.columns.actions
-        height: row.height
+        height: row.bandHeight
 
         // A song that is only on the server (a plugin's TrackAvailability says "remote"): a muted
         // cloud right of the Time column (plan 145). Nothing for any other state.
@@ -421,4 +473,77 @@ Rectangle {
         }
     }
 
+    // The entries come from ChaptersModel through ``loaded``, also when they are cached: ``load``
+    // then answers at once. The row listens while it waits (``chapters.entries`` is not called from
+    // QML: it overflowed the stack when a row unfolded).
+    function loadChapters() {
+        chapterLoading = true
+        chapters.load(localId)
+    }
+
+    onExpandedChanged: if (expanded) loadChapters()
+    Component.onCompleted: if (expanded) loadChapters()
+
+    // A scan or a plugin changed the tracklists (plan 148): an open one is read again.
+    Connections {
+        target: chapters
+        enabled: row.expanded
+        function onInvalidated() { row.loadChapters() }
+    }
+
+    Connections {
+        target: chapters
+        enabled: row.chapterLoading
+        function onLoaded(trackId, entries) {
+            if (trackId === row.localId) {
+                row.chapterEntries = entries
+                row.chapterLoading = false
+            }
+        }
+    }
+
+    // The tracklist, unfolded under the row (plan 147, A2), indented to the title column.
+    Column {
+        id: chapterBlock
+        objectName: "trackChapters_list_" + row.localId
+        x: row.titleX
+        y: row.bandHeight
+        width: row.width - x - row.columns.padding
+        visible: row.expanded && row.hasChapters
+
+        Repeater {
+            model: row.chapterEntries
+
+            delegate: ChapterLine {
+                id: entryLine
+                required property var modelData
+                required property int index
+                width: chapterBlock.width
+                time: modelData.time || ""
+                title: modelData.title || ""
+                artist: modelData.artist || ""
+                current: index === row.currentChapter
+                linked: String(modelData.trackId || "").length > 0
+                onActivated: row.chapterActivated(modelData.start)
+                onContextRequested: (position) => {
+                    const point = entryLine.mapToItem(row, position.x, position.y)
+                    row.chapterContextRequested(modelData, index, point.x, point.y)
+                }
+            }
+        }
+
+        Text {
+            objectName: "chapterLoading"
+            visible: row.chapterLoading
+            x: 10
+            height: 28
+            verticalAlignment: Text.AlignVCenter
+            text: "Loading tracklist…"
+            color: Theme.textMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSecondary
+        }
+
+        Item { width: 1; height: 6 }
+    }
 }
