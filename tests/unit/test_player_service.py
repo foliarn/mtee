@@ -1247,3 +1247,28 @@ def test_a_normalization_change_while_idle_touches_no_backend(qapp, tmp_path: Pa
 
     assert backend.gains == []
     service.close()
+
+
+def test_play_index_inside_the_kept_past_plays_that_entry(qapp, qtbot, tmp_path: Path) -> None:
+    service, _backend, _access, ids, tracks = _make_service(qapp, tmp_path, count=3)
+    database = Database(tmp_path / "past.sqlite3")
+    database.migrate()
+    repository = PlaybackRepository(database)
+    entries = [QueueEntry.create(ids[number % 3], "context") for number in range(600)]
+    queue = QueueState().start_context(entries, 599)
+    assert len(queue.past) == 500
+    repository.save(PlaybackSession(queue=queue, write_sequence=1))
+    service.close()
+
+    restored = _restarted_service(qapp, tracks, FakeBackend())
+    restored.attach_session(repository, repository.load())
+    qtbot.waitUntil(lambda: restored.state.status is PlaybackStatus.PAUSED, timeout=2000)
+    # Index 250 of the kept past is the entry at 99 + 250 = 349 of the original list.
+    restored.play_index(250)
+    _wait_playing(qtbot, restored)
+    assert restored.queue_state.current is not None
+    assert restored.queue_state.current.entry_id == entries[349].entry_id
+    assert restored.state.current_id == ids[349 % 3]
+    assert len(restored.queue_state.past) == 250
+    restored.close()
+    database.close()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 
-from mtee.domain.playback_queue import QueueEntry, QueueState
+from mtee.domain.playback_queue import QUEUE_PAST_LIMIT, QueueEntry, QueueState
 
 
 def context(*names: str) -> list[QueueEntry]:
@@ -126,3 +126,14 @@ def test_insert_current_without_a_current_occurrence() -> None:
 
     assert result.current is inserted
     assert result.past == () and result.upcoming == ()
+
+
+def test_past_keeps_only_the_newest_entries_and_previous_still_returns() -> None:
+    entries = context(*(str(number) for number in range(600)))
+    queue = QueueState().start_context(entries, 0)
+    for _ in range(550):
+        queue = queue.next()
+    assert len(queue.past) == QUEUE_PAST_LIMIT == 500
+    assert names(queue.past) == [str(number) for number in range(50, 550)]
+    assert queue.current is entries[550]
+    assert queue.previous().current is entries[549]

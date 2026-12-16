@@ -244,4 +244,4 @@ def _decode(data: Any) -> PlaybackSession:
         raise PlaybackSessionError("Invalid history structure")
     history = tuple(_decode_history(entry) for entry in raw_history[:HISTORY_LIMIT])
     PlaybackHistory(history).validate()
-    return PlaybackSession(queue, position, sequence, history)
+    return PlaybackSession(queue.with_past_limit(), position, sequence, history)

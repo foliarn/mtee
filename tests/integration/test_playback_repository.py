@@ -141,3 +141,22 @@ def test_session_v2_round_trips_the_history_and_v1_loads_without_one(tmp_path: P
     with pytest.raises(PlaybackSessionError):
         repository.load()
     database.close()
+
+
+def test_oversized_stored_past_is_trimmed_to_the_newest_entries_on_load(tmp_path: Path) -> None:
+    database = Database(tmp_path / "past.sqlite3")
+    database.migrate()
+    repository = PlaybackRepository(database)
+    entries = [QueueEntry.create(f"track-{number}", "context") for number in range(601)]
+    oversized = QueueState(past=tuple(entries[:600]), current=entries[600])
+    assert repository.save(PlaybackSession(oversized, position_us=10, write_sequence=1))
+
+    loaded = repository.load()
+
+    assert loaded is not None
+    assert [entry.entry_id for entry in loaded.queue.past] == [
+        entry.entry_id for entry in entries[100:600]
+    ]
+    assert loaded.queue.current is not None
+    assert loaded.queue.current.entry_id == entries[600].entry_id
+    database.close()

@@ -9,6 +9,9 @@ from uuid import uuid4
 
 Origin = Literal["manual", "context"]
 
+# The played part keeps this many entries; older ones are dropped (see ``with_past_limit``).
+QUEUE_PAST_LIMIT = 500
+
 
 @dataclass(frozen=True, slots=True)
 class QueueEntry:
@@ -64,8 +67,14 @@ class QueueState:
         if self.revision < 0:
             raise ValueError("Queue revision cannot be negative")
 
+    def with_past_limit(self) -> QueueState:
+        """Keep only the newest ``QUEUE_PAST_LIMIT`` played entries; same revision."""
+        if len(self.past) <= QUEUE_PAST_LIMIT:
+            return self
+        return replace(self, past=self.past[-QUEUE_PAST_LIMIT:])
+
     def _changed(self, **changes: Any) -> QueueState:
-        result = replace(self, revision=self.revision + 1, **changes)
+        result = replace(self, revision=self.revision + 1, **changes).with_past_limit()
         result.validate()
         return result
 
