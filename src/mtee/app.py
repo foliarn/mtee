@@ -101,6 +101,8 @@ EXIT_OK = 0
 EXIT_STORAGE_ERROR = 3
 EXIT_RESOURCE_ERROR = 4
 _SHUTDOWN_TIMEOUT_MS = 5_000
+# The silent re-scan of the library folders starts after the first frame (plan 150).
+STARTUP_RESCAN_DELAY_MS = 3_000
 _BASE_FONT_POINT_SIZE = 10
 
 
@@ -271,7 +273,6 @@ def _build_runtime(application: QGuiApplication, options: AppOptions) -> _Runtim
         workspace.attach_artist_index(artist_index)
         workspace.libraryChanged.connect(artist_index.refresh)
         workspace.scanFinished.connect(lambda *_arguments: artist_index.refresh())
-        artist_index.refresh()
         # The profile first: its constructor moves the former playlist creator name.
         profile = ProfileService(settings, paths.data_dir / PROFILE_DIRECTORY_NAME)
         profile_model = ProfileModel(profile, jobs, application)
@@ -310,7 +311,6 @@ def _build_runtime(application: QGuiApplication, options: AppOptions) -> _Runtim
             playlist_service, file_access, paths.database_path.parent
         )
         profile_model.nameChanged.connect(lambda _name: playlists_model.refresh())
-        playlists_model.refresh()
         workspace.attach_playlists(playlists_model)
         metadata_writer = MetadataEditService(
             library,
@@ -541,7 +541,7 @@ def _build_runtime(application: QGuiApplication, options: AppOptions) -> _Runtim
         plugins=plugin_manager,
     )
     if isinstance(workspace, WorkspaceModel):
-        workspace.resumeRoots()
+        QTimer.singleShot(STARTUP_RESCAN_DELAY_MS, workspace.resumeRoots)
     return runtime
 
 

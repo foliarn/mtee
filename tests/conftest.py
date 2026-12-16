@@ -29,6 +29,16 @@ def qapp(qapp: QCoreApplication) -> QCoreApplication:
 
 
 @pytest.fixture(autouse=True)
+def immediate_startup_rescan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start the silent re-scan of a built runtime at once, as before plan 150.
+
+    The application waits a few seconds; a test that moves files right after start-up would
+    otherwise see that scan land in the middle of its steps.
+    """
+    monkeypatch.setattr("mtee.app.STARTUP_RESCAN_DELAY_MS", 0)
+
+
+@pytest.fixture(autouse=True)
 def isolated_standard_paths() -> None:
     """Keep Qt standard locations inside the temporary area of the test run."""
     QStandardPaths.setTestModeEnabled(True)

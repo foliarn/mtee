@@ -299,6 +299,9 @@ class WorkspaceModel(QObject):
         self._shell_reveal = WindowsShellReveal()
         self._roots_by_id: dict[str, dict[str, Any]] = {}
         self._resume_roots_requested = False
+        # The silent re-scans at start-up run one root after the other (plan 150).
+        self._resume_queue: list[str] = []
+        self._resume_current = ""
         self._state = session.load()
         # The order of the Artists list, saved with the workspace (plan 132.5).
         self._artist_sort = str(self._state.get("artistSort", DEFAULT_ARTIST_SORT))
@@ -2321,8 +2324,7 @@ class WorkspaceModel(QObject):
                 self._request_folder_branch(folder_id)
         if self._resume_roots_requested:
             self._resume_roots_requested = False
-            for root_id in tuple(self._roots_by_id):
-                self._start_root_scan(root_id, quiet=True)
+            self._queue_resume()
 
     def _request_folder_branch(self, folder_id: str) -> None:
         if not self._folder_model.is_expanded(folder_id):
@@ -2705,7 +2707,8 @@ class WorkspaceModel(QObject):
             # or from another window): it is forgotten here, without a scan and without a word.
             self._forget_missing_root(root_id)
             return ""
-        self._refresh_library(root_id, {""})
+        if not quiet:
+            self._refresh_library(root_id, {""})
 
         def task(context: JobContext) -> None:
             complete = False
@@ -2800,13 +2803,35 @@ class WorkspaceModel(QObject):
 
     @Slot()
     def resumeRoots(self) -> None:
+        if not self._jobs.accepting:
+            return  # a delayed start-up call that fires after shutdown began
         self._resume_roots_requested = True
         if not self._roots_by_id:
             self._request_folder_roots()
             return
         self._resume_roots_requested = False
-        for root_id in tuple(self._roots_by_id):
-            self._start_root_scan(root_id, quiet=True)
+        self._queue_resume()
+
+    def _queue_resume(self) -> None:
+        self._resume_queue = list(self._roots_by_id)
+        # A scan already running in the queue keeps its place; the rest of the queue follows it.
+        if not self._resume_current:
+            self._start_next_resume()
+
+    def _start_next_resume(self) -> None:
+        if not self._jobs.accepting:
+            # The delayed start-up re-scan fired after shutdown began: nothing more to scan.
+            self._resume_queue = []
+            self._resume_current = ""
+            return
+        while self._resume_queue:
+            root_id = self._resume_queue.pop(0)
+            if root_id not in self._roots_by_id:
+                continue
+            self._resume_current = root_id
+            if self._start_root_scan(root_id, quiet=True):
+                return
+        self._resume_current = ""
 
     @Slot(str)
     def toggleFolder(self, folder_id: str) -> None:
@@ -4476,22 +4501,27 @@ class WorkspaceModel(QObject):
         self._refresh_timer.start()
 
     def _on_scan_finished(self, root_id: str, request_id: str, result: dict[str, Any]) -> None:
-        if not self._scan_coordinator.is_matching_request(root_id, request_id):
-            return
-        quiet, scan_count = self._scan_coordinator.finish_scan(root_id, request_id)
-        changed_folders = result.get("changedFolders", [])
-        if isinstance(changed_folders, list):
-            self._scan_coordinator.mark_dirty_finished(root_id, changed_folders)
-        else:
-            self._scan_coordinator.mark_dirty_finished(root_id, [])
-        self._refresh_timer.start()
-        msg = format_scan_finished_message(result, scan_count, quiet)
-        if msg is not None:
-            self._set_message(msg)
-        self._persist()
-        root = self._roots_by_id.get(root_id)
-        if root is not None and result.get("complete") and not result.get("cancelled"):
-            self._plugin_ui.library_scanned(Path(str(root["path"])))
+        try:
+            if not self._scan_coordinator.is_matching_request(root_id, request_id):
+                return
+            quiet, scan_count = self._scan_coordinator.finish_scan(root_id, request_id)
+            changed_folders = result.get("changedFolders", [])
+            if isinstance(changed_folders, list):
+                self._scan_coordinator.mark_dirty_finished(root_id, changed_folders)
+            else:
+                self._scan_coordinator.mark_dirty_finished(root_id, [])
+            self._refresh_timer.start()
+            msg = format_scan_finished_message(result, scan_count, quiet)
+            if msg is not None:
+                self._set_message(msg)
+            self._persist()
+            root = self._roots_by_id.get(root_id)
+            if root is not None and result.get("complete") and not result.get("cancelled"):
+                self._plugin_ui.library_scanned(Path(str(root["path"])))
+        finally:
+            # The next silent re-scan starts even when this result was superseded or cancelled.
+            if root_id == self._resume_current:
+                self._start_next_resume()
 
     def _on_metadata_changed(self) -> None:
         self._revision += 1

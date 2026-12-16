@@ -202,10 +202,11 @@ class LibraryRepository:
     ) -> list[str]:
         """Upsert one bounded scan batch in a single SQLite transaction."""
         observed_entries: list[
-            tuple[str, Path, SourceRevision, MetadataSnapshot | None, FileDates] | None
+            tuple[str, Path, str, SourceRevision, MetadataSnapshot | None, FileDates] | None
         ] = []
         for relative_path, path, revision, metadata in entries:
             source = Path(path).resolve(strict=False)
+            key = os.path.normcase(str(source))
             try:
                 observed = SourceRevision.observe(source, generation=revision.generation)
                 if source.is_symlink() or not source.is_file() or not revision.matches(observed):
@@ -215,11 +216,9 @@ class LibraryRepository:
             except OSError:
                 observed_entries.append(None)
                 continue
-            observed_entries.append((relative_path, source, observed, metadata, file_dates))
+            observed_entries.append((relative_path, source, key, observed, metadata, file_dates))
 
-        source_by_key = {
-            normalize_path(entry[1]): entry[1] for entry in observed_entries if entry is not None
-        }
+        source_by_key = {entry[2]: entry[1] for entry in observed_entries if entry is not None}
         derived_ids: dict[str, str] = {}
         if source_by_key:
             connection = self._database.connection()
@@ -272,8 +271,7 @@ class LibraryRepository:
                 if observed_entry is None:
                     identities.append("")
                     continue
-                relative_path, source, revision, metadata, file_dates = observed_entry
-                key = normalize_path(source)
+                relative_path, source, key, revision, metadata, file_dates = observed_entry
                 if key in reserved_destinations:
                     identities.append("")
                     continue
